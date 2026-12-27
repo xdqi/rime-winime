@@ -17,7 +17,7 @@ use windows::Win32::UI::Input::Ime::{
     NI_SELECTCANDIDATESTR, NOTIFY_IME_INDEX,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, SetKeyboardState, ToUnicode, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL,
+    GetKeyboardLayout, SetKeyboardState, ToUnicode, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LCONTROL,
     VK_LMENU, VK_LSHIFT, VK_MENU, VK_SHIFT, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -320,21 +320,8 @@ impl ImmRimeAdapter {
         }
         out.saw_result_message |= pumped.saw_result_message;
 
-        // Always check GCS_RESULTSTR after ImeToAsciiEx, even without a visible
-        // WM_IME_COMPOSITION message. The IME may write the result string to the
-        // HIMC and send the composition message internally via ImmGenerateMessage,
-        // which uses synchronous SendMessageW — the message is dispatched and
-        // consumed by DefWindowProcW before our pump can observe it.
-        if out.result_text.is_empty() {
-            if let Some(rstr) = crate::win_imm::imm_ops::get_result_string(session.himc) {
-                tracing::info!(
-                    "dispatch_ime_transmsgs: GCS_RESULTSTR available without visible message: {:?}",
-                    rstr
-                );
-                out.result_text.push_str(&rstr);
-            }
-        }
-
+        // GCS_RESULTSTR can still contain the previous commit. Only a new
+        // result notification authorizes reading it, not just a consumed key.
         out
     }
 
@@ -352,6 +339,15 @@ impl ImmRimeAdapter {
         let Some(ime) = self.ime_functions.as_ref() else {
             return false;
         };
+
+        // Some IMEs keep consuming Backspace after the last preedit character
+        // is gone. With no composition or candidates, the application owns it.
+        if vk == VK_BACK
+            && imm_ops::get_composition_string(session.himc).is_none()
+            && imm_ops::get_candidate_list(session.himc).is_none()
+        {
+            return false;
+        }
 
         let mut key_state = [0u8; 256];
         let is_shift = (modifiers & 1) != 0;
@@ -493,18 +489,6 @@ impl ImmRimeAdapter {
             } else if !keyup_pumped.char_text.is_empty() {
                 tracing::info!("commit(keyup-char): '{}'", keyup_pumped.char_text);
                 Self::append_commit(session, &keyup_pumped.char_text);
-            }
-        }
-
-        // Final GCS_RESULTSTR check: if the IME produced a result string but
-        // we never observed it through message-based paths (e.g. the IME
-        // used ImmGenerateMessage internally, which dispatches synchronously
-        // through DefWindowProcW before our pump can observe it), read it
-        // directly from the HIMC.
-        if session.pending_commit.is_none() {
-            if let Some(rstr) = crate::win_imm::imm_ops::get_result_string(session.himc) {
-                tracing::info!("process_vk: final GCS_RESULTSTR check found: {:?}", rstr);
-                Self::append_commit(session, &rstr);
             }
         }
 

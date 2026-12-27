@@ -131,6 +131,42 @@ async fn run_key_sequence(
 }
 
 #[tokio::test]
+async fn test_editing_keys_do_not_replay_commits() {
+    let mut client = RimeServiceClient::connect(server_addr()).await.unwrap();
+    let id = open_session(&mut client).await;
+    let backspace = xkeysym::key::BackSpace;
+
+    // Equal consecutive results are valid when the IME commits twice.
+    let commas = [(b',' as u32, 0, ','); 2];
+    assert_eq!(run_key_sequence(&mut client, &id, &commas).await, "，，");
+
+    // Clients poll GetCommit even when ProcessKey returns false.
+    for (key, label) in [
+        (backspace, '⌫'),
+        (backspace, '⌫'),
+        (xkeysym::key::Left, '←'),
+        (xkeysym::key::Delete, '⌦'),
+        (xkeysym::key::Escape, '⎋'),
+    ] {
+        let accepted = process_key(&mut client, &id, key, 0, label).await;
+        assert_eq!(get_commit(&mut client, &id).await, None, "after {label}");
+        if key == backspace {
+            assert!(!accepted, "idle Backspace must reach the application");
+        }
+    }
+
+    let ni = [(b'n' as u32, 0, 'n'), (b'i' as u32, 0, 'i')];
+    assert_eq!(run_key_sequence(&mut client, &id, &ni).await, "");
+    for (consumed, preedit) in [(true, "n"), (true, ""), (false, "")] {
+        let accepted = process_key(&mut client, &id, backspace, 0, '⌫').await;
+        assert_eq!(accepted, consumed);
+        assert_eq!(get_context_preedit(&mut client, &id).await, preedit);
+        assert_eq!(get_commit(&mut client, &id).await, None);
+    }
+    destroy_session(&mut client, &id).await;
+}
+
+#[tokio::test]
 async fn test_grpc_nihao_comma() {
     let addr = server_addr();
     println!("\n=== Connecting to {} ===", addr);
