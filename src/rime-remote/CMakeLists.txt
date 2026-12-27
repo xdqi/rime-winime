@@ -57,6 +57,16 @@ set(plugin_src
 if(DEFINED rime_library)
   # Built as part of librime.
   add_library(rime-remote-objs OBJECT ${plugin_src})
+  # Weasel owns the Windows endpoint. Other hosts keep the stock gRPC client.
+  if(WIN32)
+    set(WEASEL_HVSOCK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../WeaselHvsock"
+        CACHE PATH "Optional Weasel Hyper-V gRPC transport source directory")
+    if(EXISTS "${WEASEL_HVSOCK_DIR}/HvSocketChannel.cc")
+      target_sources(rime-remote-objs PRIVATE "${WEASEL_HVSOCK_DIR}/HvSocketChannel.cc")
+      target_include_directories(rime-remote-objs PRIVATE "${WEASEL_HVSOCK_DIR}")
+      target_compile_definitions(rime-remote-objs PRIVATE WEASEL_HVSOCK=1)
+    endif()
+  endif()
   target_include_directories(rime-remote-objs PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${GRPC_CLIENT_DIR}

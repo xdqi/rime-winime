@@ -56,7 +56,11 @@ public:
 private:
   std::string FindSession(uintptr_t session_id);
 
-  std::unique_ptr<service::v2::RimeService::Stub> stub_;
+  struct Transport;
+  std::shared_ptr<Transport> transport_;
+  template <class Method, class Request, class Response>
+  grpc::Status Call(Method method, grpc::ClientContext* context,
+                    const Request& request, Response* response);
   
   std::mutex mutex_;
   // Maps local rime session_id -> remote gRPC session string
