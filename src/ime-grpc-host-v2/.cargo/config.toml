@@ -1,0 +1,17 @@
+# Override the MinGW-w64 linker locally with CARGO_TARGET_<TRIPLE>_LINKER.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+
+[target.i686-pc-windows-gnu]
+linker = "i686-w64-mingw32-gcc"
+
+# Leave native builds unchanged. To run Windows tests from Linux, configure
+# CARGO_TARGET_<TRIPLE>_RUNNER locally for an isolated Wine environment.
+# Use `cargo test-win64 --no-run` to build tests without launching Wine.
+[alias]
+check-win64 = "check --target x86_64-pc-windows-gnu"
+build-win64 = "build --release --target x86_64-pc-windows-gnu"
+test-win64 = "test --target x86_64-pc-windows-gnu"
+check-win32 = "check --target i686-pc-windows-gnu"
+build-win32 = "build --release --target i686-pc-windows-gnu"
+test-win32 = "test --target i686-pc-windows-gnu"

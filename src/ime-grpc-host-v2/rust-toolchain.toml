@@ -1,0 +1,4 @@
+[toolchain]
+# Add both Windows standard libraries to the user's default Rust toolchain.
+# The MinGW-w64 linkers are provided separately by the build host.
+targets = ["x86_64-pc-windows-gnu", "i686-pc-windows-gnu"]
