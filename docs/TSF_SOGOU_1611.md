@@ -2,6 +2,8 @@
 
 适用于 `tsf-backend` 衍生分支的 x64 Rust host，实测 Windows 版搜狗拼音 16.11.0.6387、Wine staging 11.5。**不需要修改 Wine、复制 Windows 系统 DLL、手工写入 COM 注册表或让搜狗的 TIP 注册成功。** 这条路径只在本进程托管指定的 TIP，不会把它安装成其它 Wine 应用可用的系统输入法。
 
+For a dedicated x64 Wine service, see the [offline runtime, optional settings and validation limits](TSF_SOGOU_1611_SLIM.md). The instructions below use the full official installation as a baseline.
+
 ## 构建和运行
 
 1. 在隔离网络、独立显示器（例如 Xvfb）和新建的 64 位 Wine 前缀中使用官方安装包。测试环境使用中文 locale，仅允许 loopback，未复用旧版搜狗的数据。测试安装包 SHA-256 为 `dd07708de02883dc155cccb7bc61f44bd9bdad635bc7ae87930b7f804891d743`。不分发输入法二进制。
@@ -21,7 +23,7 @@ wine /app/ime-grpc-host-v2.exe --ime-type tsf \
   --tip-dll 'C:\windows\system32\SogouTSF.ime' --tsf-ui-less
 ```
 
-另一个终端在同一隔离网络内运行探针，连接 `127.0.0.1:50051`。`<` 表示 Backspace，`!` 表示 Escape。
+Run the probe from another terminal in the same isolated network namespace. It connects to `127.0.0.1:50051`. With the [service account firewall rules](SETUP_AND_USAGE.md#network-isolation-iptables), use a different user for the probe and gRPC tests: the service user cannot initiate IPv4 loopback connections. `<` means Backspace and `!` means Escape.
 
 ```sh
 /app/tsf_probe --strict 'nihao ' nihao2 'ni<!' 'nihao shijie '
