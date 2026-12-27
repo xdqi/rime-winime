@@ -184,3 +184,88 @@ async fn v_mode_selection_is_not_a_numeric_keystroke() {
     assert!(client.commit(&id).await.is_empty());
     client.close(&id).await;
 }
+
+// A single TIP can appear to preserve a menu yet append B's keystrokes to A.
+// Resume both compositions, then confirm through two different public paths.
+#[tokio::test]
+async fn interleaved_sessions_resume_their_own_compositions() {
+    let mut client = Client::connect().await;
+    let a = client.open().await;
+    client.type_word(&a, "ni").await;
+    let a_before = client.context(&a).await;
+    let b = client.open().await;
+    client.type_word(&b, "shi").await;
+    let b_before = client.context(&b).await;
+    assert_eq!(client.context(&a).await, a_before);
+    client.type_word(&a, "hao").await;
+    let a_after = client.context(&a).await;
+    assert_eq!(a_after.composition.unwrap().preedit, "nihao");
+    assert_eq!(client.context(&b).await, b_before);
+    client.type_word(&b, "jie").await;
+    let b_after = client.context(&b).await;
+    assert_eq!(b_after.composition.unwrap().preedit, "shijie");
+    assert!(client.select(&a, 1).await);
+    client.key(&b, key::space).await;
+    assert_eq!(
+        client.commit(&b).await,
+        b_after.menu.unwrap().candidates[0].text
+    );
+    assert_eq!(
+        client.commit(&a).await,
+        a_after.menu.unwrap().candidates[1].text
+    );
+    assert!(client.commit(&a).await.is_empty());
+    assert!(client.commit(&b).await.is_empty());
+    client.close(&a).await;
+    client.close(&b).await;
+}
+
+// These tests require different TIPs. Run one at a time against the named
+// service, with `-- --ignored --exact <test_name>` and a clean dictionary.
+#[tokio::test]
+#[ignore = "requires a fresh WeType 3.0.5 TSF host"]
+async fn wetype_mouse_confirmation_clears_the_native_engine() {
+    let mut client = Client::connect().await;
+    let id = client.open().await;
+    client.type_word(&id, "nihao").await;
+    let menu = client.menu(&id).await;
+    assert_eq!(menu.candidates[0].text, "你好");
+    assert!(client.select(&id, 1).await);
+    assert_eq!(client.commit(&id).await, menu.candidates[1].text);
+    assert!(client.commit(&id).await.is_empty());
+    let empty = client.context(&id).await;
+    assert!(empty.menu.is_none() && empty.composition.is_none());
+    client.type_word(&id, "shijie").await;
+    assert_eq!(client.menu(&id).await.candidates[0].text, "世界");
+    client.key(&id, key::space).await;
+    assert_eq!(client.commit(&id).await, "世界");
+    client.close(&id).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh Google Japanese Input 3.35 TSF host"]
+async fn japanese_conversion_replaces_the_same_composition() {
+    let mut client = Client::connect().await;
+    let id = client.open().await;
+    for (roman, kana, kanji) in [
+        ("nihonn", "にほん", "日本"),
+        ("toukyou", "とうきょう", "東京"),
+    ] {
+        client.type_word(&id, roman).await;
+        assert_eq!(client.context(&id).await.composition.unwrap().preedit, kana);
+        client.key(&id, key::space).await;
+        assert_eq!(
+            client.context(&id).await.composition.unwrap().preedit,
+            kanji
+        );
+        assert!(client.commit(&id).await.is_empty());
+        client.key(&id, key::Return).await;
+        assert_eq!(client.commit(&id).await, kanji);
+        assert!(client.commit(&id).await.is_empty());
+    }
+    client.type_word(&id, "kana").await;
+    client.key(&id, key::Escape).await;
+    assert!(client.context(&id).await.composition.is_none());
+    assert!(client.commit(&id).await.is_empty());
+    client.close(&id).await;
+}

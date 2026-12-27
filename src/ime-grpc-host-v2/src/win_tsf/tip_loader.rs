@@ -5,7 +5,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::TextServices::{
     ITfClientId, ITfCompartmentMgr, ITfKeystrokeMgr, ITfLangBarItemMgr, ITfMessagePump, ITfSource,
     ITfSourceSingle, ITfTextInputProcessor, ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgrEx,
-    ITfUIElementMgr, TF_TMAE_COMLESS,
+    ITfUIElementMgr, TF_TMAE_COMLESS, TF_TMF_UIELEMENTENABLEDONLY,
 };
 
 use super::diag::{tsf_step, tsf_warn};
@@ -25,6 +25,8 @@ pub struct LoadedTip {
     pub h_module: HMODULE,
     /// Whether the TIP was actually activated (at least one Activate/ActivateEx succeeded).
     pub activated: bool,
+    // Release the factories only after the TIP's own interfaces.
+    _factories: Option<super::wine_compat::Factories>,
 }
 
 pub fn log_thread_mgr_surface(thread_mgr: &ITfThreadMgr, reason: &str) {
@@ -75,6 +77,23 @@ unsafe fn activate_with_order(
         activate_ex_attempts.len()
     ));
     log_thread_mgr_surface(thread_mgr, "activate_with_order.begin");
+    // Manual TIP activation must reflect the thread mode, including on the
+    // DllGetClassObject path. Never silently downgrade a UI-less thread.
+    let active = thread_mgr
+        .cast::<ITfThreadMgrEx>()
+        .and_then(|tm| tm.GetActiveFlags())
+        .map_err(|e| format!("GetActiveFlags before activating TIP: {e}"))?;
+    if active & TF_TMF_UIELEMENTENABLEDONLY != 0 {
+        let ex = tip_ex.ok_or("UI-less mode requires ITfTextInputProcessorEx")?;
+        let flags = TF_TMF_UIELEMENTENABLEDONLY
+            | (activate_ex_attempts
+                .first()
+                .map_or(0, |(_, flags)| flags & TF_TMAE_COMLESS));
+        ex.ActivateEx(thread_mgr, client_id, flags)
+            .map_err(|e| format!("TIP ActivateEx({flags:#x}): {e}"))?;
+        tsf_step(format!("[tsf] TIP activated via ActivateEx({flags:#x})"));
+        return Ok(true);
+    }
     if let Some(ex) = tip_ex {
         let mut last_err: Option<windows::core::Error> = None;
         for (label, flags) in activate_ex_attempts {
@@ -161,6 +180,21 @@ pub unsafe fn load_and_activate_tip(
     thread_mgr: &ITfThreadMgr,
     client_id: u32,
 ) -> Result<LoadedTip, String> {
+    load_with_compat(tip_info, thread_mgr, client_id, false)
+}
+
+pub(super) unsafe fn load_with_compat(
+    tip_info: &TipInfo,
+    thread_mgr: &ITfThreadMgr,
+    client_id: u32,
+    wine_compat: bool,
+) -> Result<LoadedTip, String> {
+    // WeType loads its core in CreateInstance; wait for it before attaching.
+    let attach = || {
+        wine_compat
+            .then(|| super::wine_compat::Factories::attach(tip_info.clsid, thread_mgr))
+            .transpose()
+    };
     tsf_step(format!(
         "[tsf] load_and_activate_tip: begin clsid={} dll={} client_id={}",
         guid_to_registry_string(&tip_info.clsid),
@@ -178,6 +212,7 @@ pub unsafe fn load_and_activate_tip(
         tsf_step(
             "[tsf] TIP via CoCreateInstance(ITfTextInputProcessorEx), calling activate_with_order",
         );
+        let _factories = attach()?;
         let activated = activate_with_order(
             &tip,
             Some(&ex),
@@ -194,6 +229,7 @@ pub unsafe fn load_and_activate_tip(
             tip_ex: Some(ex),
             h_module: HMODULE::default(),
             activated,
+            _factories,
         });
     }
     tsf_step(format!(
@@ -208,6 +244,7 @@ pub unsafe fn load_and_activate_tip(
         tsf_step(
             "[tsf] TIP via CoCreateInstance(ITfTextInputProcessor), calling activate_with_order",
         );
+        let _factories = attach()?;
         let activated = activate_with_order(
             &tip,
             tip_ex.as_ref(),
@@ -224,6 +261,7 @@ pub unsafe fn load_and_activate_tip(
             tip_ex,
             h_module: HMODULE::default(),
             activated,
+            _factories,
         });
     }
     tsf_step(format!(
@@ -237,6 +275,24 @@ pub unsafe fn load_and_activate_tip(
     let dll_hstring = HSTRING::from(tip_info.dll_path.as_str());
     let h_module = LoadLibraryW(PCWSTR::from_raw(dll_hstring.as_ptr()))
         .map_err(|e| format!("Failed to load TIP DLL '{}': {:?}", tip_info.dll_path, e))?;
+
+    // Keep the COM-less server resident (TIP callbacks can outlive Deactivate),
+    // but retain only one loader reference per module, not one per open session.
+    // Compare handles rather than paths so aliases share the same reference.
+    static RESIDENT: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+    let duplicate = {
+        let mut modules = RESIDENT.lock().unwrap();
+        let address = h_module.0 as usize;
+        if modules.contains(&address) {
+            true
+        } else {
+            modules.push(address);
+            false
+        }
+    };
+    if duplicate {
+        let _ = windows::Win32::Foundation::FreeLibrary(h_module);
+    }
 
     tsf_step(format!(
         "[tsf] LoadLibraryW ok: {} h_module={:?}",
@@ -286,6 +342,7 @@ pub unsafe fn load_and_activate_tip(
 
     // COM-less factory activation: prefer COMLESS, then plain ActivateEx(0).
     tsf_step("[tsf] DllGetClassObject path: activate_with_order");
+    let _factories = attach()?;
     let activated = activate_with_order(
         &tip,
         tip_ex.as_ref(),
@@ -303,5 +360,6 @@ pub unsafe fn load_and_activate_tip(
         tip_ex,
         h_module,
         activated,
+        _factories,
     })
 }

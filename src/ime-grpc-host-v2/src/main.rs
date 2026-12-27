@@ -40,18 +40,25 @@ struct Args {
     #[arg(long, env = "GRPC_TIP_NAME")]
     tip_name: Option<String>,
 
-    /// TIP IME file name only, e.g. `SogouPY.ime`
+    /// TIP file name, or full path with --tip-clsid for an unregistered TIP.
     #[arg(long, env = "GRPC_TIP_DLL")]
     tip_dll: Option<String>,
 
-    /// Whether to show the hidden message window for debugging
+    /// Require UI-less TSF activation and take ownership of TIP UI elements.
+    #[arg(long, env = "GRPC_TSF_UI_LESS", default_value_t = false)]
+    tsf_ui_less: bool,
+
+    /// Supply the missing TSF category/language bar factories for WeType or Google Japanese Input (x64 Wine only).
+    #[arg(long, env = "GRPC_TSF_WINE_COMPAT", default_value_t = false)]
+    tsf_wine_compat: bool,
+
+    /// Show the host window. TSF focuses a multiline editor; use a private desktop.
     #[arg(long, env = "GRPC_SHOW_WINDOW", default_value_t = false)]
     show_window: bool,
 
     /// Auto-destroy idle sessions after this many seconds
     #[arg(long, env = "GRPC_SESSION_TIMEOUT_SEC", default_value_t = 600)]
     session_timeout_sec: u64,
-
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -74,14 +81,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )),
         ImeType::Tsf => {
             let adapter = unsafe {
-                ime_grpc_host_v2::win_tsf::TsfRimeAdapter::from_options(
+                ime_grpc_host_v2::win_tsf::TsfRimeAdapter::from_options_with_compat(
                     args.tip_clsid.as_deref(),
                     args.tip_name.as_deref(),
                     args.tip_dll.as_deref(),
+                    args.tsf_ui_less,
+                    args.tsf_wine_compat,
                 )
             }
             .map_err(|e| format!("TSF backend init failed: {}", e))?;
-            Box::new(adapter)
+            Box::new(adapter.with_visible_editor(args.show_window))
         }
     };
 

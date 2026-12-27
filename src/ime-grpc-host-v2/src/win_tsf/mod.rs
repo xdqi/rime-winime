@@ -1,6 +1,6 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use xkeysym::key;
 
 use windows::core::Interface;
 use windows::core::VARIANT;
@@ -25,20 +25,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub mod diag;
+mod host_context;
 pub mod registry;
+mod system_menu;
 pub mod text_store;
 pub mod thread_mgr_wrap;
 pub mod tip_loader;
 pub mod tsf_candidates;
+mod ui_less;
+mod wine_compat;
+mod worker;
 
-use crate::backend::RimeBackend;
 use crate::proto::rime_service_v2::{KeyEvent, RimeContextProto};
 use crate::win_keymap;
 use diag::tsf_step;
 use registry::{guid_to_registry_string, resolve_tip, TipInfo};
 use text_store::{TextStoreAcp, TextStoreInner};
 use thread_mgr_wrap::{acquire_lang_bar_item_mgr, ThreadMgrProxy, TsfHostState};
-use tip_loader::load_and_activate_tip;
+pub use worker::TsfRimeAdapter;
 
 fn describe_compartment_guid(guid: &windows::core::GUID) -> &'static str {
     if *guid == GUID_COMPARTMENT_EMPTYCONTEXT {
@@ -93,25 +97,39 @@ impl Drop for CoInitGuard {
     }
 }
 
-pub struct TsfRimeAdapter {
-    _com: CoInitGuard,
+struct Apartment {
     state: Arc<TsfHostState>,
     thread_mgr: ITfThreadMgr,
     client_id: u32,
     loaded_tip: tip_loader::LoadedTip,
-    sessions: HashMap<usize, TsfSession>,
-    next_id: usize,
+    _activation: ui_less::Activation,
+    _com: CoInitGuard,
 }
 
 struct TsfSession {
     doc_mgr: ITfDocumentMgr,
-    #[allow(dead_code)]
     context: ITfContext,
     #[allow(dead_code)]
     text_store: ITextStoreACP,
     text: Arc<TextStoreInner>,
     pending_commit: Option<String>,
-    last_preedit: String,
+    pages: tsf_candidates::PageState,
+    show_window: bool,
+    // Drop all document interfaces before deactivating the TIP and uninitializing COM.
+    sta: Apartment,
+}
+
+impl TsfSession {
+    // Read only text the TIP left in the scratch document after editing. A cleared
+    // composition, highlighted candidate, or successful selection isn't a commit.
+    fn collect_commit(&mut self, editor: Option<String>) {
+        if let Some(text) = self.text.take_final_text().or(editor) {
+            tsf_step(format!("[tsf-text] committed {} bytes", text.len()));
+            self.pending_commit
+                .get_or_insert_with(String::new)
+                .push_str(&text);
+        }
+    }
 }
 
 unsafe fn set_compartment_i4(
@@ -282,7 +300,7 @@ unsafe fn fill_tip_profile_from_input_profiles(tip_info: &mut TipInfo) {
     }
 }
 
-impl TsfRimeAdapter {
+impl Apartment {
     fn build_key_state(&self, keycode: u32, modifier: u32) -> [u8; 256] {
         let mut key_state = [0u8; 256];
         let is_keyup = (modifier & (1 << 30)) != 0;
@@ -338,6 +356,9 @@ impl TsfRimeAdapter {
                     break;
                 }
             }
+            if reason == "idle" {
+                return;
+            }
             tsf_step(format!(
                 "[tsf] pump_thread_messages reason={} processed={}",
                 reason, total
@@ -351,8 +372,7 @@ impl TsfRimeAdapter {
         self.pump_thread_messages(&format!("{}+sleep", reason));
     }
 
-    /// Build a TSF backend from a resolved [`TipInfo`].
-    pub unsafe fn new(mut tip_info: TipInfo) -> Result<Self, String> {
+    unsafe fn new(mut tip_info: TipInfo, ui_less: bool, wine_compat: bool) -> Result<Self, String> {
         tsf_step(format!(
             "[tsf] TsfRimeAdapter::new: tip clsid={} lang=0x{:04X} profile={} description={}",
             guid_to_registry_string(&tip_info.clsid),
@@ -365,6 +385,7 @@ impl TsfRimeAdapter {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()
             .map_err(|e| format!("CoInitializeEx failed: {:?}", e))?;
+        let com = CoInitGuard;
         tsf_step("[tsf] CoInitializeEx ok");
 
         fill_tip_profile_from_input_profiles(&mut tip_info);
@@ -418,33 +439,37 @@ impl TsfRimeAdapter {
         let thread_mgr: ITfThreadMgr = wrap.into();
         tsf_step("[tsf] ThreadMgrProxy -> ITfThreadMgr ok");
 
-        tsf_step("[tsf] ITfThreadMgr::Activate (TfClientId)");
-        let client_id = thread_mgr
-            .Activate()
-            .map_err(|e| format!("ITfThreadMgr::Activate: {:?}", e))?;
-        tsf_step(format!(
-            "[tsf] ITfThreadMgr::Activate ok client_id={}",
-            client_id
-        ));
-
+        let (activation, client_id) = ui_less::Activation::start(&thread_mgr, ui_less)?;
         tsf_step("[tsf] load_and_activate_tip ...");
-        let loaded_tip = load_and_activate_tip(&tip_info, &thread_mgr, client_id)?;
+        if wine_compat {
+            system_menu::install(&thread_mgr).map_err(|e| format!("TSF system menu: {e}"))?;
+        }
+        let loaded_tip =
+            tip_loader::load_with_compat(&tip_info, &thread_mgr, client_id, wine_compat)?;
         tsf_step("[tsf] load_and_activate_tip returned");
 
-        tsf_step("[tsf] syncing input processor profile state ...");
-        sync_input_processor_profile(&mut tip_info);
-        tsf_step("[tsf] input processor profile sync done");
+        // Wine's ActivateLanguageProfile instantiates a second TIP on the inner
+        // manager via plain Activate, bypassing the proxy's UI-less sink.
+        if !ui_less {
+            sync_input_processor_profile(&mut tip_info);
+        }
 
         tsf_step("[tsf] TsfRimeAdapter::new complete");
         Ok(Self {
-            _com: CoInitGuard,
+            _com: com,
+            _activation: activation,
             state,
             thread_mgr,
             client_id,
             loaded_tip,
-            sessions: HashMap::new(),
-            next_id: 0,
         })
+    }
+}
+
+impl TsfRimeAdapter {
+    /// Build a TSF backend from a resolved [`TipInfo`].
+    pub unsafe fn new(tip_info: TipInfo) -> Result<Self, String> {
+        Self::new_with_ui_mode(tip_info, false, false)
     }
 
     /// Resolve from CLI-style options and construct the adapter.
@@ -452,6 +477,25 @@ impl TsfRimeAdapter {
         tip_clsid: Option<&str>,
         tip_name: Option<&str>,
         tip_dll: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::from_options_with_ui_mode(tip_clsid, tip_name, tip_dll, false)
+    }
+
+    pub unsafe fn from_options_with_ui_mode(
+        tip_clsid: Option<&str>,
+        tip_name: Option<&str>,
+        tip_dll: Option<&str>,
+        ui_less: bool,
+    ) -> Result<Self, String> {
+        Self::from_options_with_compat(tip_clsid, tip_name, tip_dll, ui_less, false)
+    }
+
+    pub unsafe fn from_options_with_compat(
+        tip_clsid: Option<&str>,
+        tip_name: Option<&str>,
+        tip_dll: Option<&str>,
+        ui_less: bool,
+        wine_compat: bool,
     ) -> Result<Self, String> {
         tsf_step(format!(
             "[tsf] from_options: tip_clsid={:?} tip_name={:?} tip_dll={:?}",
@@ -466,11 +510,11 @@ impl TsfRimeAdapter {
             info.dll_path,
             info.description
         ));
-        Self::new(info)
+        Self::new_with_ui_mode(info, ui_less, wine_compat)
     }
 }
 
-impl Drop for TsfRimeAdapter {
+impl Drop for Apartment {
     fn drop(&mut self) {
         if self.loaded_tip.activated {
             tsf_step("[tsf] TsfRimeAdapter::drop: ITfTextInputProcessor::Deactivate");
@@ -483,14 +527,8 @@ impl Drop for TsfRimeAdapter {
     }
 }
 
-// COM handles are not Send/Sync in Rust's model; the gRPC server uses this backend from one
-// worker thread (see ChannelRimeBackend), matching Win32 single-threaded apartment usage.
-unsafe impl Send for TsfRimeAdapter {}
-unsafe impl Sync for TsfRimeAdapter {}
-
-#[tonic::async_trait]
-impl RimeBackend for TsfRimeAdapter {
-    async fn open_session(&mut self) -> Option<usize> {
+impl Apartment {
+    fn open_document(self) -> Option<TsfSession> {
         tsf_step(format!(
             "[tsf] open_session: begin client_id={}",
             self.client_id
@@ -555,6 +593,10 @@ impl RimeBackend for TsfRimeAdapter {
                 tracing::error!("Push: {:?}", e);
                 return None;
             }
+            let (doc_mgr, ctx) =
+                host_context::adapt(doc_mgr, ctx, &store_iface, self.state.tip_clsid)
+                    .map_err(|e| tracing::error!("TSF context adapter: {e}"))
+                    .ok()?;
             self.state.set_active_context(Some(ctx.clone()));
             self.state.notify_push_context(&ctx);
             tsf_step(format!(
@@ -583,66 +625,108 @@ impl RimeBackend for TsfRimeAdapter {
                     ks.GetForeground()
                 ));
             }
-            self.settle_focus_async("open_session_set_focus");
-
-            self.next_id += 1;
-            let id = self.next_id;
-
-            self.sessions.insert(
-                id,
-                TsfSession {
-                    doc_mgr,
-                    context: ctx,
-                    text_store: store_iface,
-                    text: text_inner,
-                    pending_commit: None,
-                    last_preedit: String::new(),
-                },
-            );
-
-            tsf_step(format!("[tsf] open_session: done session_id={}", id));
-            Some(id)
-        }
-    }
-
-    async fn destroy_session(&mut self, session_id: usize) {
-        if let Some(sess) = self.sessions.remove(&session_id) {
-            self.state.set_active_context(None);
-            unsafe {
-                let hwnd = sess.text.hwnd();
-                let _ = self.thread_mgr.SetFocus(None);
-                if !hwnd.is_invalid() {
-                    let _ = self.thread_mgr.AssociateFocus(hwnd, None);
+            if self.state.tip_clsid == registry::WETYPE {
+                if let Ok(thread) = self.thread_mgr.cast::<ITfCompartmentMgr>() {
+                    log_compartment_snapshot("thread.before", &thread);
+                    initialize_keyboard_compartments(&thread, self.client_id);
+                }
+            } else if self.state.tip_clsid == registry::GOOGLE_JA {
+                // Japanese TIPs can start closed at thread scope even when the
+                // document and global compartments already advertise native mode.
+                use windows::Win32::UI::TextServices::{
+                    TF_CONVERSIONMODE_FULLSHAPE, TF_CONVERSIONMODE_ROMAN,
+                };
+                if let Ok(thread) = self.thread_mgr.cast::<ITfCompartmentMgr>() {
+                    let mode = TF_CONVERSIONMODE_NATIVE
+                        | TF_CONVERSIONMODE_FULLSHAPE
+                        | TF_CONVERSIONMODE_ROMAN;
+                    set_compartment_i4(
+                        &thread,
+                        self.client_id,
+                        &GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+                        mode as i32,
+                    );
+                    set_compartment_i4(
+                        &thread,
+                        self.client_id,
+                        &GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+                        1,
+                    );
                 }
             }
-            self.state.notify_pop_context(&sess.context);
-            unsafe {
-                let _ = sess.doc_mgr.Pop(0);
-            }
-            self.settle_focus_async("destroy_session_clear_focus");
+            self.settle_focus_async("open_session_set_focus");
+
+            Some(TsfSession {
+                doc_mgr,
+                context: ctx,
+                text_store: store_iface,
+                text: text_inner,
+                pending_commit: None,
+                pages: Default::default(),
+                show_window: false,
+                sta: self,
+            })
         }
     }
+}
 
-    async fn process_key(&mut self, session_id: usize, key: &KeyEvent) -> bool {
-        tsf_step(format!(
-            "[tsf] process_key: session_id={} keycode={} modifier=0x{:X}",
-            session_id, key.keycode, key.modifier
-        ));
-        let Some(sess) = self.sessions.get(&session_id) else {
-            tsf_step(format!(
-                "[tsf] process_key: unknown session {}, ignore",
-                session_id
-            ));
-            return false;
+impl Drop for TsfSession {
+    fn drop(&mut self) {
+        self.sta.state.set_active_context(None);
+        unsafe {
+            let _ = self.sta.thread_mgr.SetFocus(None);
+            if !self.text.hwnd().is_invalid() {
+                let _ = self.sta.thread_mgr.AssociateFocus(self.text.hwnd(), None);
+            }
+            self.sta.state.notify_pop_context(&self.context);
+            let _ = self.doc_mgr.Pop(0);
+        }
+        self.sta.pump_thread_messages("destroy_session_clear_focus");
+    }
+}
+
+impl TsfSession {
+    fn snapshot(&self) -> Option<tsf_candidates::Snapshot> {
+        unsafe { tsf_candidates::snapshot(&self.sta.thread_mgr, Some(&self.doc_mgr)) }
+    }
+
+    fn process_key(&mut self, key: &KeyEvent) -> bool {
+        self.sta.pump_thread_messages("process_key_pre");
+        let down = key.modifier & (1 << 30) == 0;
+        let navigation = matches!(
+            key.keycode,
+            key::Prior
+                | key::Next
+                | key::equal
+                | key::minus
+                | key::Left
+                | key::Right
+                | key::Up
+                | key::Down
+        );
+        let before = if down && navigation && key.modifier & (1 | 4 | 8) == 0 {
+            self.snapshot()
+        } else {
+            None
         };
-        let doc_mgr = sess.doc_mgr.clone();
-        let text = sess.text.clone();
-        let pre_key_preedit = text.snapshot_utf8();
-        let pre_key_highlighted =
-            unsafe { tsf_candidates::highlighted_candidate_text(&self.thread_mgr, Some(&doc_mgr)) };
+        let preedit = self.text.snapshot_utf8();
+        let handled = self.dispatch_key(key);
+        if handled && down {
+            if preedit != self.text.snapshot_utf8() {
+                self.pages = Default::default();
+            } else if let Some(before) = before {
+                if let Some(after) = self.snapshot() {
+                    self.pages.observe(key.keycode, &before.menu, &after.menu);
+                } else {
+                    self.pages = Default::default();
+                }
+            }
+        }
+        handled
+    }
 
-        self.settle_focus_async("process_key_pre");
-
+    fn dispatch_key(&mut self, key: &KeyEvent) -> bool {
+        let text = &self.text;
         let rime_mod = key.modifier;
         let is_keyup = (rime_mod & (1 << 30)) != 0;
         let is_alt = (rime_mod & 8) != 0;
@@ -652,13 +736,12 @@ impl RimeBackend for TsfRimeAdapter {
             return false;
         }
 
-        let _is_shift = (rime_mod & 1) != 0 || win_keymap::is_shifted_char(key.keycode);
         let vk = win_keymap::rime_to_vk(key.keycode);
         let lparam = win_keymap::make_l_key_data(vk, is_keyup, is_alt);
         let wparam = windows::Win32::Foundation::WPARAM(vk.0 as usize);
-        self.install_key_state(key.keycode, key.modifier);
+        self.sta.install_key_state(key.keycode, key.modifier);
 
-        let ks: ITfKeystrokeMgr = match self.thread_mgr.cast() {
+        let ks: ITfKeystrokeMgr = match self.sta.thread_mgr.cast() {
             Ok(k) => k,
             Err(e) => {
                 tsf_step(format!(
@@ -669,28 +752,9 @@ impl RimeBackend for TsfRimeAdapter {
             }
         };
 
-        match unsafe { self.thread_mgr.GetFocus() } {
-            Ok(current_focus) => tsf_step(format!(
-                "[tsf] process_key: current focus raw={:p} session_doc_mgr={:p} matches={}",
-                current_focus.as_raw(),
-                doc_mgr.as_raw(),
-                current_focus.as_raw() == doc_mgr.as_raw()
-            )),
-            Err(e) => tsf_step(format!("[tsf] process_key: GetFocus failed: {:?}", e)),
-        }
-        tsf_step(format!(
-            "[tsf] process_key: GetForeground -> {:?}",
-            unsafe { ks.GetForeground() }
-        ));
-        if let Ok(comp_mgr) = sess.context.cast::<ITfCompartmentMgr>() {
-            unsafe {
-                log_compartment_snapshot("process_key.context_pre", &comp_mgr);
-            }
-        }
-        if let Ok(global_mgr) = unsafe { self.thread_mgr.GetGlobalCompartment() } {
-            unsafe {
-                log_compartment_snapshot("process_key.global_pre", &global_mgr);
-            }
+        if unsafe { self.sta.thread_mgr.GetFocus() }.as_ref().ok() != Some(&self.doc_mgr) {
+            tracing::warn!("TSF document lost focus, refusing key");
+            return false;
         }
 
         let lparam = windows::Win32::Foundation::LPARAM(lparam as isize);
@@ -715,6 +779,10 @@ impl RimeBackend for TsfRimeAdapter {
             return false;
         }
 
+        // An IME can finish a composition by pasting into the focused control
+        // instead of writing the text store. Only sample this key's edit on an
+        // explicitly enabled private desktop, not ambient clipboard contents.
+        let capture_edit = self.show_window && !is_keyup && text.begin_editor_input();
         let handled = unsafe {
             if is_keyup {
                 ks.KeyUp(wparam, lparam)
@@ -732,120 +800,147 @@ impl RimeBackend for TsfRimeAdapter {
             text.snapshot_utf8()
         ));
 
-        self.settle_focus_async("process_key_post");
-        let post_key_preedit = text.snapshot_utf8();
-        if handled && !is_keyup {
-            if !pre_key_preedit.is_empty() && post_key_preedit.is_empty() {
-                if let Some(commit_text) = pre_key_highlighted
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| Some(pre_key_preedit.clone()).filter(|s| !s.is_empty()))
-                {
-                    if let Some(sess_mut) = self.sessions.get_mut(&session_id) {
-                        sess_mut.pending_commit = Some(commit_text.clone());
-                        tsf_step(format!(
-                            "[tsf] process_key: inferred commit='{}' from transition",
-                            commit_text
-                        ));
-                    }
-                }
-            }
+        if !is_keyup && handled {
+            self.sta.settle_focus_async("process_key_post");
+        } else {
+            self.sta.pump_thread_messages("process_key_post");
         }
-        if let Some(sess_mut) = self.sessions.get_mut(&session_id) {
-            sess_mut.last_preedit = post_key_preedit;
-        }
-
+        let edited = if capture_edit && handled {
+            text.take_editor_input()
+        } else {
+            None
+        };
+        self.collect_commit(edited);
         handled
     }
 
-    async fn get_context(&mut self, session_id: usize) -> RimeContextProto {
-        self.settle_focus_async("get_context_pre");
-        let thread_mgr = self.thread_mgr.clone();
-        if let Some(sess) = self.sessions.get(&session_id) {
-            let s = sess.text.snapshot_utf8();
-            let menu = unsafe {
-                tsf_candidates::menu_from_ui_element_mgr(&thread_mgr, Some(&sess.doc_mgr))
+    fn get_context(&mut self) -> RimeContextProto {
+        self.sta.pump_thread_messages("get_context_pre");
+        self.collect_commit(None);
+        let s = self.text.snapshot_utf8();
+        let mut menu = self.snapshot().map(|page| page.menu);
+        if let Some(menu) = &mut menu {
+            self.pages.apply(menu);
+        }
+        RimeContextProto {
+            composition: if s.is_empty() {
+                None
+            } else {
+                Some(crate::proto::rime_service_v2::CompositionProto {
+                    length: s.len() as i32,
+                    cursor_pos: s.len() as i32,
+                    sel_start: 0,
+                    sel_end: s.len() as i32,
+                    preedit: s,
+                })
+            },
+            menu,
+            commit_text_preview: self.pending_commit.clone().unwrap_or_default(),
+        }
+    }
+
+    fn tap(&mut self, keycode: u32) -> bool {
+        let handled = self.process_key(&KeyEvent {
+            keycode,
+            modifier: 0,
+        });
+        self.process_key(&KeyEvent {
+            keycode,
+            modifier: 1 << 30,
+        });
+        handled
+    }
+
+    // Numeric keys may extend the composition (e.g. V mode). Move the native
+    // highlight one step at a time. Never confirm an unknown or changed page.
+    fn move_highlight(
+        &mut self,
+        page: &mut tsf_candidates::Snapshot,
+        index: usize,
+        preedit: &str,
+    ) -> bool {
+        while page.selection != Some(index) {
+            let Some(current) = page.selection else {
+                return false;
             };
-            let mut commit_text_preview = sess.pending_commit.clone().unwrap_or_default();
-            if sess.pending_commit.is_none() && !sess.last_preedit.is_empty() && s.is_empty() {
-                if let Some(commit_text) = unsafe {
-                    tsf_candidates::highlighted_candidate_text(&thread_mgr, Some(&sess.doc_mgr))
-                } {
-                    if !commit_text.is_empty() {
-                        commit_text_preview = commit_text.clone();
-                        if let Some(sess_mut) = self.sessions.get_mut(&session_id) {
-                            sess_mut.pending_commit = Some(commit_text);
-                        }
-                    }
+            let (horizontal, vertical, expected) = if current < index {
+                (key::Right, key::Down, current + 1)
+            } else {
+                (key::Left, key::Up, current - 1)
+            };
+            for arrow in [horizontal, vertical] {
+                self.tap(arrow);
+                let Some(next) = self.snapshot() else {
+                    return false;
+                };
+                if !page.same_page(&next)
+                    || self.text.snapshot_utf8() != preedit
+                    || self.pending_commit.is_some()
+                {
+                    return false;
                 }
-            }
-            if let Some(sess_mut) = self.sessions.get_mut(&session_id) {
-                sess_mut.last_preedit = s.clone();
-            }
-            tsf_step(format!(
-                "[tsf] get_context: session_id={} preedit='{}' menu_candidates={}",
-                session_id,
-                s,
-                menu.as_ref().map(|m| m.num_candidates).unwrap_or(0)
-            ));
-            return RimeContextProto {
-                composition: if s.is_empty() {
-                    None
-                } else {
-                    Some(crate::proto::rime_service_v2::CompositionProto {
-                        length: s.len() as i32,
-                        cursor_pos: s.len() as i32,
-                        sel_start: 0,
-                        sel_end: s.len() as i32,
-                        preedit: s,
-                    })
-                },
-                menu,
-                commit_text_preview,
-            };
-        }
-        RimeContextProto::default()
-    }
-
-    async fn get_commit(&mut self, session_id: usize) -> Option<String> {
-        self.sessions
-            .get_mut(&session_id)
-            .and_then(|sess| sess.pending_commit.take())
-    }
-
-    async fn select_candidate(&mut self, session_id: usize, index: usize) -> bool {
-        let Some(sess) = self.sessions.get(&session_id) else {
-            return false;
-        };
-        let doc_mgr = sess.doc_mgr.clone();
-        let text = sess.text.clone();
-        let commit_hint = unsafe {
-            tsf_candidates::candidate_text_at_index(&self.thread_mgr, Some(&doc_mgr), index as u32)
-        };
-
-        self.settle_focus_async("select_candidate_pre");
-        let selected = unsafe {
-            tsf_candidates::select_candidate_by_index(
-                &self.thread_mgr,
-                Some(&doc_mgr),
-                index as u32,
-            )
-        };
-        self.settle_focus_async("select_candidate_post");
-        if !selected {
-            return false;
-        }
-
-        let post_preedit = text.snapshot_utf8();
-        if let Some(sess_mut) = self.sessions.get_mut(&session_id) {
-            sess_mut.last_preedit = post_preedit.clone();
-            if let Some(commit_text) = commit_hint.filter(|s| !s.is_empty()) {
-                sess_mut.pending_commit = Some(commit_text.clone());
-                tsf_step(format!(
-                    "[tsf] select_candidate: commit_hint='{}' index={} post_preedit='{}'",
-                    commit_text, index, post_preedit
-                ));
+                if next.selection == Some(expected) {
+                    *page = next;
+                    break;
+                }
+                if next.selection != Some(current) || arrow == vertical {
+                    return false;
+                }
             }
         }
         true
+    }
+
+    fn select_candidate(&mut self, index: usize) -> bool {
+        use windows::Win32::UI::TextServices::ITfCandidateListUIElementBehavior;
+        self.sta.pump_thread_messages("select_candidate_pre");
+        self.collect_commit(None);
+        let Some(mut page) = self.snapshot() else {
+            return false;
+        };
+        if index >= page.menu.candidates.len() || self.pending_commit.is_some() {
+            return false;
+        }
+        let before = self.text.snapshot_utf8();
+        // WeType 3.0.5's Finalize writes the selected text but leaves its
+        // external engine composing the original input. Choose native keyboard
+        // confirmation up front, never a second confirmation after Finalize.
+        let behavior = if self.sta.state.tip_clsid == registry::WETYPE {
+            None
+        } else {
+            match page.list.cast::<ITfCandidateListUIElementBehavior>() {
+                Ok(behavior) => Some(behavior),
+                Err(e) if e.code() == windows::Win32::Foundation::E_NOINTERFACE => None,
+                Err(_) => return false,
+            }
+        };
+        let accepted = match behavior {
+            Some(behavior) => {
+                // Do not retry with keys if a Behavior operation fails: the TIP
+                // could already have changed state during SetSelection.
+                let ok = unsafe { page.finalize(&behavior, index, || self.snapshot()) };
+                self.sta.settle_focus_async("select_candidate_post");
+                self.collect_commit(None);
+                ok
+            }
+            None => {
+                if !self.move_highlight(&mut page, index, &before) {
+                    return false;
+                }
+                self.tap(key::space)
+            }
+        };
+        // A dismissed UI by itself is not a commit. Partial selection must
+        // actually advance the native composition; keep it available to Rime.
+        let after = self.text.snapshot_utf8();
+        let advanced = accepted
+            && !after.is_empty()
+            && (before != after || self.snapshot().is_some_and(|next| !page.same_page(&next)));
+        if self.pending_commit.is_some() || advanced {
+            self.pages = Default::default();
+            true
+        } else {
+            false
+        }
     }
 }

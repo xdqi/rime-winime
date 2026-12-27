@@ -304,6 +304,7 @@ pub struct TsfHostState {
     pub lang_id: u16,
     pub profile_guid: GUID,
     pub client_id: Mutex<Option<u32>>,
+    activations: Mutex<Vec<u32>>,
     pub sink: Mutex<Option<(u32, ITfKeyEventSink)>>,
     pub foreground_tip: Mutex<Option<GUID>>,
     pub proxy_key_sink_only: Mutex<bool>,
@@ -347,6 +348,7 @@ impl TsfHostState {
             lang_id,
             profile_guid,
             client_id: Mutex::new(None),
+            activations: Mutex::new(Vec::new()),
             sink: Mutex::new(None),
             foreground_tip: Mutex::new(None),
             proxy_key_sink_only: Mutex::new(false),
@@ -790,6 +792,7 @@ impl ThreadMgrProxy {
 impl ITfThreadMgr_Impl for ThreadMgrProxy {
     fn Activate(&self) -> windows::core::Result<u32> {
         let client_id = unsafe { self.state.inner_tm.Activate()? };
+        self.state.activations.lock().unwrap().push(0);
         self.state.note_client_id(client_id);
         tsf_step(format!(
             "[tsf] ITfThreadMgr::Activate -> client_id={}",
@@ -809,7 +812,9 @@ impl ITfThreadMgr_Impl for ThreadMgrProxy {
         self.state.notify_thread_focus_local(false);
         *self.state.foreground_tip.lock().unwrap() = None;
         self.state.notify_profile_activation_local(false);
-        unsafe { self.state.inner_tm.Deactivate() }
+        unsafe { self.state.inner_tm.Deactivate()? };
+        self.state.activations.lock().unwrap().pop();
+        Ok(())
     }
 
     fn CreateDocumentMgr(&self) -> windows::core::Result<ITfDocumentMgr> {
@@ -940,6 +945,7 @@ impl ITfThreadMgrEx_Impl for ThreadMgrProxy {
             ptid, dwflags
         ));
         unsafe { self.state.inner_tm_ex.ActivateEx(ptid, dwflags)? };
+        self.state.activations.lock().unwrap().push(dwflags);
         if !ptid.is_null() {
             unsafe {
                 self.state.note_client_id(*ptid);
@@ -955,7 +961,21 @@ impl ITfThreadMgrEx_Impl for ThreadMgrProxy {
     }
 
     fn GetActiveFlags(&self) -> windows::core::Result<u32> {
-        unsafe { self.state.inner_tm_ex.GetActiveFlags() }
+        use windows::Win32::UI::TextServices::{TF_TMF_ACTIVATED, TF_TMF_UIELEMENTENABLEDONLY};
+        // Stock Wine 11.5 returns E_NOTIMPL. The proxy itself owns the UI sink
+        // and TIP activation, so expose the mode of the first successful call.
+        match unsafe { self.state.inner_tm_ex.GetActiveFlags() } {
+            Err(e) if e.code() == E_NOTIMPL => Ok(self
+                .state
+                .activations
+                .lock()
+                .unwrap()
+                .first()
+                .map_or(0, |flags| {
+                    TF_TMF_ACTIVATED | (flags & TF_TMF_UIELEMENTENABLEDONLY)
+                })),
+            other => other,
+        }
     }
 }
 

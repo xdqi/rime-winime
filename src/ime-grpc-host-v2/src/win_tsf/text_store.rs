@@ -2,11 +2,12 @@
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use windows::core::implement;
 use windows::core::{w, Interface, GUID, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{GetLastError, BOOL, E_NOTIMPL, HINSTANCE, HWND, RECT};
 use windows::Win32::System::Com::{IDataObject, FORMATETC};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::TextServices::ITextStoreACP;
 use windows::Win32::UI::TextServices::{
     ITextStoreACPSink, ITextStoreACP_Impl, ITfCompositionView, ITfContextOwnerCompositionSink,
@@ -17,51 +18,23 @@ use windows::Win32::UI::TextServices::{
     TS_ST_CORRECTION, TS_ST_NONE, TS_TEXTCHANGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, RegisterClassW, HWND_MESSAGE,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+    CreateWindowExW, DestroyWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    SetForegroundWindow, SetWindowTextW, ShowWindow, ES_AUTOVSCROLL, ES_MULTILINE, HWND_MESSAGE,
+    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
 use super::diag::tsf_step;
 
-unsafe extern "system" fn text_store_wndproc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: windows::Win32::Foundation::WPARAM,
-    lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
-}
-
-static REGISTER_CLASS: Once = Once::new();
-
-fn ensure_window_class() {
-    REGISTER_CLASS.call_once(|| unsafe {
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(text_store_wndproc),
-            lpszClassName: w!("TsfHostTextStoreWindow").into(),
-            hInstance: windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
-                .unwrap_or_default()
-                .into(),
-            ..Default::default()
-        };
-        let atom = RegisterClassW(&wc);
-        if atom == 0 {
-            tsf_step("[tsf-text] RegisterClassW(TsfHostTextStoreWindow) returned 0");
-        }
-    });
-}
-
 fn create_host_window() -> HWND {
-    ensure_window_class();
     unsafe {
         let hinstance: HINSTANCE = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
             .unwrap_or_default()
             .into();
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("TsfHostTextStoreWindow"),
-            w!("TsfHostTextStoreWindow"),
-            WINDOW_STYLE(0),
+            w!("EDIT"),
+            w!(""),
+            WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32),
             100,
             100,
             800,
@@ -82,9 +55,9 @@ fn create_host_window() -> HWND {
         ));
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("TsfHostTextStoreWindow"),
-            w!("TsfHostTextStoreWindow"),
-            WINDOW_STYLE(0),
+            w!("EDIT"),
+            w!(""),
+            WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32),
             0,
             0,
             800,
@@ -135,6 +108,63 @@ impl TextStoreInner {
     pub fn snapshot_utf8(&self) -> String {
         let b = self.buf.lock().unwrap();
         String::from_utf16_lossy(&b)
+    }
+
+    /// Called by the host on the STA after TIP callbacks return, never inside an edit lock.
+    pub(super) fn take_final_text(&self) -> Option<String> {
+        if *self.composition_active.lock().unwrap() {
+            return None;
+        }
+        let mut buf = self.buf.lock().unwrap();
+        if buf.is_empty() {
+            return None;
+        }
+        let text = String::from_utf16_lossy(&buf);
+        buf.clear();
+        *self.sel_start.lock().unwrap() = 0;
+        *self.sel_end.lock().unwrap() = 0;
+        Some(text)
+    }
+
+    pub(super) fn show_and_focus(&self) {
+        if !self.hwnd.is_invalid() {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(self.hwnd);
+            }
+        }
+    }
+
+    pub(super) fn begin_editor_input(&self) -> bool {
+        !self.hwnd.is_invalid()
+            && *self.composition_active.lock().unwrap()
+            && unsafe { GetFocus() == self.hwnd && SetWindowTextW(self.hwnd, w!("")).is_ok() }
+    }
+
+    /// Only trust actual text inserted into our focused EDIT during a completed
+    /// composition. Never read the clipboard or synthesize a paste shortcut.
+    pub(super) fn take_editor_input(&self) -> Option<String> {
+        if *self.composition_active.lock().unwrap() {
+            return None;
+        }
+        unsafe {
+            if GetFocus() != self.hwnd {
+                return None;
+            }
+            let n = GetWindowTextLengthW(self.hwnd);
+            if n <= 0 {
+                return None;
+            }
+            let mut buf = vec![0; n as usize + 1];
+            let count = GetWindowTextW(self.hwnd, &mut buf);
+            if count <= 0 {
+                return None;
+            }
+            SetWindowTextW(self.hwnd, w!("")).ok()?;
+            tsf_step(format!("[tsf-edit] received {count} UTF-16 units"));
+            Some(String::from_utf16_lossy(&buf[..count as usize]))
+        }
     }
 
     pub fn hwnd(&self) -> HWND {
@@ -240,19 +270,10 @@ impl TextStoreAcp {
     ) -> windows::core::Result<TS_TEXTCHANGE> {
         let mut buf = self.inner.buf.lock().unwrap();
         let len = buf.len() as i32;
-        let composition_active = *self.inner.composition_active.lock().unwrap();
-        let replace_entire_composition =
-            composition_active && len > 0 && cch > 0 && acpstart == 0 && acpend == 0;
-        let start = if replace_entire_composition {
-            0usize
-        } else {
-            acpstart.max(0).min(len) as usize
-        };
-        let end = if replace_entire_composition {
-            len as usize
-        } else {
-            acpend.max(0).min(len) as usize
-        };
+        if acpstart < 0 || acpstart > acpend || acpend > len {
+            return Err(windows::Win32::UI::TextServices::TS_E_INVALIDPOS.into());
+        }
+        let (start, end) = (acpstart as usize, acpend as usize);
         let text: Vec<u16> = if cch == 0 || pchtext.is_null() {
             Vec::new()
         } else {
@@ -349,11 +370,12 @@ impl ITextStoreACP_Impl for TextStoreAcp {
         if let Some(s) = sink.as_ref() {
             unsafe {
                 self.notify_edit_transaction(true);
-                let _ = s.OnLockGranted(TEXT_STORE_LOCK_FLAGS(dwlockflags));
+                let grant = s.OnLockGranted(TEXT_STORE_LOCK_FLAGS(dwlockflags));
                 self.notify_edit_transaction(false);
+                return Ok(grant.map_or_else(|e| e.code(), |_| windows::Win32::Foundation::S_OK));
             }
         }
-        Ok(windows::core::HRESULT(0))
+        Err(windows::Win32::Foundation::E_UNEXPECTED.into())
     }
 
     fn GetStatus(&self) -> windows::core::Result<TS_STATUS> {
@@ -389,7 +411,7 @@ impl ITextStoreACP_Impl for TextStoreAcp {
         pselection: *mut TS_SELECTION_ACP,
         pcfetched: *mut u32,
     ) -> windows::core::Result<()> {
-        if ulindex != 0 {
+        if ulindex != 0 && ulindex != windows::Win32::UI::TextServices::TS_DEFAULT_SELECTION {
             return Err(E_NOTIMPL.into());
         }
         let start = *self.inner.sel_start.lock().unwrap();
@@ -457,12 +479,15 @@ impl ITextStoreACP_Impl for TextStoreAcp {
         let len = buf.len() as i32;
         let end = if acpend < 0 { len } else { acpend.min(len) };
         let start = acpstart.max(0).min(len);
+        if end < start {
+            return Err(windows::Win32::UI::TextServices::TS_E_INVALIDPOS.into());
+        }
         let slice = &buf[start as usize..end as usize];
-        let need = slice.len().min(cchplainreq.saturating_sub(1) as usize);
+        // ACP requests count UTF-16 units, not a NUL-terminated string.
+        let need = slice.len().min(cchplainreq as usize);
         unsafe {
             if !pchplain.is_null() && need > 0 {
                 std::ptr::copy_nonoverlapping(slice.as_ptr(), pchplain.0, need);
-                pchplain.0.add(need).write(0);
             }
             if !pcchplainret.is_null() {
                 *pcchplainret = need as u32;
@@ -474,7 +499,7 @@ impl ITextStoreACP_Impl for TextStoreAcp {
                 // no run info
             }
             if !pacpnext.is_null() {
-                *pacpnext = end;
+                *pacpnext = start + need as i32;
             }
         }
         tsf_step(format!(
@@ -1161,5 +1186,38 @@ impl ITfContextOwnerCompositionSink_Impl for TextStoreAcp_Impl {
         pcomposition: Option<&ITfCompositionView>,
     ) -> windows::core::Result<()> {
         ITfContextOwnerCompositionSink_Impl::OnEndComposition(&self.this, pcomposition)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_text_is_not_preedit_and_is_delivered_once() {
+        let text = TextStoreInner::new();
+        let store = TextStoreAcp::with_inner(text.clone());
+        assert!(store.OnStartComposition(None).unwrap().as_bool());
+        store.SetText(0, 0, 0, &w!("ni"), 2).unwrap();
+        assert_eq!(text.take_final_text(), None);
+        assert_eq!(text.snapshot_utf8(), "ni");
+        store.SetText(0, 0, 2, &w!("👋"), 2).unwrap();
+        store.OnEndComposition(None).unwrap();
+        assert_eq!(text.take_final_text().as_deref(), Some("👋"));
+        assert!(text.snapshot_utf8().is_empty());
+        assert_eq!(text.take_final_text(), None);
+        assert_eq!(*text.sel_start.lock().unwrap(), 0);
+        assert_eq!(*text.sel_end.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn cancelled_composition_does_not_replay_the_original_text() {
+        let text = TextStoreInner::new();
+        let store = TextStoreAcp::with_inner(text.clone());
+        assert!(store.OnStartComposition(None).unwrap().as_bool());
+        store.SetText(0, 0, 0, &w!("nihao"), 5).unwrap();
+        store.SetText(0, 0, 5, &PCWSTR::null(), 0).unwrap();
+        store.OnEndComposition(None).unwrap();
+        assert_eq!(text.take_final_text(), None);
     }
 }

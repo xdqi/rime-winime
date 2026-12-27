@@ -1,0 +1,38 @@
+# 微信输入法与 Google 日文输入法：Wine TSF 宿主兼容模式
+
+实测 x64 Wine Staging 12.0-rc3、微信输入法 3.0.5.10、Google Japanese Input 3.35.6350.0。使用独立 Wine 前缀、隔离显示和仅 loopback 的网络环境。宿主默认隐藏，测试不需要前台 EDIT。
+
+`--tsf-wine-compat` 是本项目 Windows 服务端的启动参数（环境变量 `GRPC_TSF_WINE_COMPAT=true`），不是 Wine 的设置。只用于上述两款 TIP，默认关闭。`--tsf-ui-less` 是另一个独立参数，表示由应用接管候选 UI。搜狗 16.11 仍按 [原启动方式](TSF_SOGOU_1611.md) 运行，不开启兼容模式。
+
+## 启动与验证
+
+在 `src/ime-grpc-host-v2` 构建 `cargo build --locked --target x86_64-pc-windows-gnu --bin ime-grpc-host-v2`，将产物挂载到沙箱的 `/app`。以下命令分别在已安装对应输入法的独立前缀中执行，不能在同一网络命名空间同时占用默认端口。按实际安装版本调整路径。
+
+```sh
+# 微信输入法，中文环境。使用 x64 TIP，不是 ARM64 的 wetype_tip.dll。
+wine /app/ime-grpc-host-v2.exe --ime-type tsf --tsf-ui-less --tsf-wine-compat \
+  --tip-clsid '{86598FB9-66A2-463E-B9C2-AEB906D477AD}' \
+  --tip-dll 'C:\Program Files\Tencent\WeType\3.0.5.10\wetype_tip_x64.dll'
+
+# Google 日文输入法，日文环境。
+wine /app/ime-grpc-host-v2.exe --ime-type tsf --tsf-ui-less --tsf-wine-compat \
+  --tip-clsid '{D5A86FD5-5308-47EA-AD16-9C4EB160EC3C}' \
+  --tip-dll 'C:\Program Files (x86)\Google\Google Japanese Input\GoogleIMEJaTIP64.dll'
+```
+
+在同一隔离网络下运行与服务对应的一条 Linux 测试。用独立测试词库，候选排序会随使用改变。
+
+```sh
+cargo test --locked --test test_grpc_candidates -- --ignored --exact wetype_mouse_confirmation_clears_the_native_engine
+cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_conversion_replaces_the_same_composition
+```
+
+## 兼容范围
+
+Wine 12.0-rc3 的 `TF_CreateCategoryMgr` 和 `TF_CreateLangBarItemMgr` 入口不能满足这两款 TIP 的激活需求。兼容模式在创建 TIP 后、激活前，仅在当前进程内调整已知 TIP 模块的导入绑定。Google 直接导入两个工厂；微信动态查询系统 MSCTF，宿主对这两个名字返回兼容实现，其余查询交还原有 Win32 接口。类别管理器由 Wine 的 COM 类提供，语言栏管理器使用当前 STA 的宿主代理。最后一个使用者销毁时恢复绑定。不替换系统或前缀 DLL，不写入输入法文件，不修改 ntdll。版本不匹配或无法唯一识别绑定时应停止初始化，而不是继续调用缺失的入口。
+
+- **微信**：初次监听前等待约 2 秒，让首个 STA 处理消息，降低外部引擎冷启动丢键的概率；这不是引擎就绪握手。实测 `nihao` 对应预编辑 `ni'hao`，空格上屏“你好”，点击第二候选后继续输入 `shijie` 得到“👋世界”。微信 `Finalize` 会残留前一段拼音，因此按原生方向键逐步检查高亮后用空格确认，不重试已经执行的选择。
+- **微信限制**：当前按单活动会话使用。两条独立线程交替输入时，原有会话的 `ni` 可能丢失，续写只得到 `hao`；另一例中后续确认未返回原应提交的“是”。`v123` 也未产生搜狗式候选菜单。搜狗的四条共用回归在微信上仅翻页和高亮选择通过。不要把每个会话独立的 COM 对象当作外部引擎也已隔离的证据。
+- **Google**：在线程级打开输入模式，保留同一组合，支持 `FindComposition` 的空范围查询。`nihonn` → `にほん` → 空格 `日本` → 回车提交；再次空格时可读候选。鼠标选择「二本」后仍可继续组合，回车才提交「二本東京」。不把候选标签或组合消失视为已上屏。
+
+若全新前缀出现 `0x80040154`，先确保 `wineboot` 完成且 `wineserver -w` 已让注册表写回。检查 `TF_ThreadMgr` 的 `InprocServer32` 指向 `C:\windows\system32\msctf.dll`，而非旧备份。不要在 Wine 运行目录内保存 DLL 备份，包校验不会报告额外文件。

@@ -1,176 +1,323 @@
-//! Read TSF candidate list via `ITfUIElementMgr` → `ITfCandidateListUIElement` (same plane as on-screen UI).
-
+//! Native TSF candidate snapshots. RPC indices are relative to the visible page;
+//! TSF selection and Behavior indices are absolute within the UI element.
 use windows::core::Interface;
 use windows::Win32::UI::TextServices::{
     ITfCandidateListUIElement, ITfCandidateListUIElementBehavior, ITfDocumentMgr, ITfThreadMgr,
     ITfUIElement, ITfUIElementMgr,
 };
+use xkeysym::key;
 
 use crate::proto::rime_service_v2::{CandidateProto, MenuProto};
 
-use super::diag::{tsf_step, tsf_warn};
-
-/// Prefer a candidate list UI attached to `doc_mgr` when possible; otherwise the first non-empty list.
+/// Each worker owns exactly one document. Some TIPs do not implement
+/// GetDocumentMgr. Accept a unique unbound list, never a foreign document.
 pub unsafe fn find_candidate_list_ui_element(
     thread_mgr: &ITfThreadMgr,
     doc_mgr: Option<&ITfDocumentMgr>,
 ) -> Option<ITfCandidateListUIElement> {
     let uiem: ITfUIElementMgr = thread_mgr.cast().ok()?;
-    let enum_ = uiem.EnumUIElements().ok()?;
-    let _ = enum_.Reset();
-
-    let mut buf = vec![None::<ITfUIElement>; 16];
-    let mut best_matching: Option<ITfCandidateListUIElement> = None;
-    let mut best_any: Option<ITfCandidateListUIElement> = None;
-
+    let elements = uiem.EnumUIElements().ok()?;
+    let mut fallback = None;
+    let mut ambiguous = false;
     loop {
-        let mut fetched = 0u32;
-        if enum_
-            .Next(&mut buf, std::ptr::addr_of_mut!(fetched))
-            .is_err()
-        {
-            break;
-        }
+        let mut buf = [None::<ITfUIElement>];
+        let mut fetched = 0;
+        elements.Next(&mut buf, &mut fetched).ok()?;
         if fetched == 0 {
             break;
         }
-
-        for i in 0..(fetched as usize).min(buf.len()) {
-            let Some(ref el) = buf[i] else {
-                continue;
-            };
-            let Ok(cand_ui) = el.cast::<ITfCandidateListUIElement>() else {
-                continue;
-            };
-            let Ok(n) = cand_ui.GetCount() else {
-                continue;
-            };
-            if n == 0 {
-                continue;
-            }
-            tsf_step(format!(
-                "[tsf-ui] candidate ui element count={} doc_match={}",
-                n,
-                doc_mgr
-                    .and_then(|want| cand_ui
-                        .GetDocumentMgr()
-                        .ok()
-                        .map(|got| got.as_raw() == want.as_raw()))
-                    .unwrap_or(false)
-            ));
-
-            if let Some(want) = doc_mgr {
-                if let Ok(got) = cand_ui.GetDocumentMgr() {
-                    if got.as_raw() == want.as_raw() {
-                        best_matching = Some(cand_ui);
-                        break;
-                    }
-                }
-            }
-            if best_any.is_none() {
-                best_any = Some(cand_ui);
-            }
+        let Some(list) = buf[0]
+            .as_ref()
+            .and_then(|el| el.cast::<ITfCandidateListUIElement>().ok())
+        else {
+            continue;
+        };
+        if list.GetCount().unwrap_or(0) == 0 {
+            continue;
         }
-
-        if best_matching.is_some() {
-            break;
+        if let (Some(want), Ok(owner)) = (doc_mgr, list.GetDocumentMgr()) {
+            if &owner == want {
+                return Some(list);
+            }
+            continue;
+        }
+        if fallback.replace(list).is_some() {
+            ambiguous = true;
         }
     }
+    if ambiguous {
+        None
+    } else {
+        fallback
+    }
+}
 
-    best_matching.or(best_any)
+pub(super) struct Snapshot {
+    pub list: ITfCandidateListUIElement,
+    pub menu: MenuProto,
+    offset: u32,
+    pub selection: Option<usize>,
+}
+
+impl Snapshot {
+    pub fn same_page(&self, other: &Self) -> bool {
+        self.list == other.list
+            && self.offset == other.offset
+            && self.menu.page_no == other.menu.page_no
+            && self.menu.candidates == other.menu.candidates
+    }
+}
+
+// Do not remove arbitrary whitespace. Some TIPs append one ASCII layout
+// space to every display label, including symbols and abbreviated labels.
+fn remove_display_padding(labels: &mut [CandidateProto]) {
+    if labels.iter().all(|c| {
+        c.text
+            .strip_suffix(' ')
+            .is_some_and(|t| !t.is_empty() && !t.ends_with(' '))
+    }) {
+        for c in labels {
+            c.text.pop();
+        }
+    }
+}
+
+// A one-page table can just be a viewport (Sogou). Only use a complete,
+// strictly increasing multi-page table as proof of page boundaries.
+fn page_bounds(starts: &[u32], current: u32, count: u32) -> Option<(u32, u32)> {
+    if starts.len() <= 1 {
+        return Some((0, count));
+    }
+    if starts[0] != 0 || *starts.last()? >= count || !starts.windows(2).all(|p| p[0] < p[1]) {
+        return None;
+    }
+    let current = current as usize;
+    let start = *starts.get(current)?;
+    Some((start, starts.get(current + 1).copied().unwrap_or(count)))
+}
+
+pub(super) unsafe fn snapshot(
+    thread_mgr: &ITfThreadMgr,
+    doc: Option<&ITfDocumentMgr>,
+) -> Option<Snapshot> {
+    let list = find_candidate_list_ui_element(thread_mgr, doc)?;
+    let count = list.GetCount().ok()?;
+    if count == 0 || count > i32::MAX as u32 {
+        return None;
+    }
+    let current = list.GetCurrentPage().unwrap_or(0);
+    let mut starts = [0u32; 256];
+    let mut n = 0;
+    let pages = if list.GetPageIndex(&mut starts, &mut n).is_ok() {
+        starts.get(..n as usize)?
+    } else {
+        &[]
+    };
+    let (offset, end) = page_bounds(pages, current, count)?;
+    let selection = list
+        .GetSelection()
+        .ok()
+        .filter(|i| (offset..end).contains(i))
+        .map(|i| (i - offset) as usize);
+    let mut candidates = Vec::new();
+    for i in offset..end {
+        // Never compress the indices if a string cannot be read.
+        candidates.push(CandidateProto {
+            text: list.GetString(i).ok()?.to_string(),
+            ..Default::default()
+        });
+    }
+    remove_display_padding(&mut candidates);
+    let size = (end - offset) as i32;
+    let menu = MenuProto {
+        candidates,
+        page_size: size,
+        page_no: i32::try_from(current).ok()?,
+        is_last_page: pages.len() > 1 && end == count,
+        highlighted_candidate_index: selection.unwrap_or(0) as i32,
+        num_candidates: size,
+        select_keys: String::new(),
+    };
+    Some(Snapshot {
+        list,
+        menu,
+        offset,
+        selection,
+    })
+}
+
+pub unsafe fn menu_from_ui_element_mgr(
+    thread_mgr: &ITfThreadMgr,
+    doc: Option<&ITfDocumentMgr>,
+) -> Option<MenuProto> {
+    Some(snapshot(thread_mgr, doc)?.menu)
 }
 
 pub unsafe fn highlighted_candidate_text(
     thread_mgr: &ITfThreadMgr,
-    doc_mgr: Option<&ITfDocumentMgr>,
+    doc: Option<&ITfDocumentMgr>,
 ) -> Option<String> {
-    let cand_ui = find_candidate_list_ui_element(thread_mgr, doc_mgr)?;
-    let count = cand_ui.GetCount().ok()?;
-    if count == 0 {
-        tsf_warn("[tsf-ui] candidate ui element exists but count=0");
-        return None;
-    }
-    let selection = cand_ui.GetSelection().unwrap_or(0).min(count - 1);
-    cand_ui.GetString(selection).ok().map(|s| s.to_string())
+    let page = snapshot(thread_mgr, doc)?;
+    Some(page.menu.candidates[page.selection?].text.clone())
 }
 
 pub unsafe fn candidate_text_at_index(
     thread_mgr: &ITfThreadMgr,
-    doc_mgr: Option<&ITfDocumentMgr>,
+    doc: Option<&ITfDocumentMgr>,
     index: u32,
 ) -> Option<String> {
-    let cand_ui = find_candidate_list_ui_element(thread_mgr, doc_mgr)?;
-    let count = cand_ui.GetCount().ok()?;
-    if count == 0 || index >= count {
-        return None;
-    }
-    cand_ui.GetString(index).ok().map(|s| s.to_string())
+    Some(
+        snapshot(thread_mgr, doc)?
+            .menu
+            .candidates
+            .get(index as usize)?
+            .text
+            .clone(),
+    )
 }
 
 pub unsafe fn select_candidate_by_index(
     thread_mgr: &ITfThreadMgr,
-    doc_mgr: Option<&ITfDocumentMgr>,
+    doc: Option<&ITfDocumentMgr>,
     index: u32,
 ) -> bool {
-    let Some(cand_ui) = find_candidate_list_ui_element(thread_mgr, doc_mgr) else {
+    let Some(page) = snapshot(thread_mgr, doc) else {
         return false;
     };
-    let Ok(count) = cand_ui.GetCount() else {
+    let Ok(behavior) = page.list.cast::<ITfCandidateListUIElementBehavior>() else {
         return false;
     };
-    if count == 0 || index >= count {
-        return false;
-    }
-    let Ok(behavior) = cand_ui.cast::<ITfCandidateListUIElementBehavior>() else {
-        tsf_warn("[tsf-ui] ITfCandidateListUIElementBehavior unavailable");
-        return false;
-    };
-    if behavior.SetSelection(index).is_err() {
-        return false;
-    }
-    behavior.Finalize().is_ok()
+    page.finalize(&behavior, index as usize, || snapshot(thread_mgr, doc))
 }
 
-/// Prefer a candidate list UI attached to `doc_mgr` when possible; otherwise the first non-empty list.
-pub unsafe fn menu_from_ui_element_mgr(
-    thread_mgr: &ITfThreadMgr,
-    doc_mgr: Option<&ITfDocumentMgr>,
-) -> Option<MenuProto> {
-    let cand_ui = find_candidate_list_ui_element(thread_mgr, doc_mgr)?;
-    let count = cand_ui.GetCount().ok()?;
-    if count == 0 {
-        tsf_warn("[tsf-ui] candidate ui element exists but count=0");
-        return None;
+impl Snapshot {
+    pub(super) unsafe fn finalize(
+        &self,
+        behavior: &ITfCandidateListUIElementBehavior,
+        index: usize,
+        refresh: impl FnOnce() -> Option<Snapshot>,
+    ) -> bool {
+        if index >= self.menu.candidates.len()
+            || behavior.SetSelection(self.offset + index as u32).is_err()
+        {
+            return false;
+        }
+        let Some(next) = refresh() else { return false };
+        self.same_page(&next) && next.selection == Some(index) && behavior.Finalize().is_ok()
     }
-    let selection = cand_ui.GetSelection().unwrap_or(0).min(count - 1);
-    let current_page = cand_ui.GetCurrentPage().unwrap_or(0);
-    let mut candidates = Vec::new();
-    for i in 0..count {
-        let Ok(s) = cand_ui.GetString(i) else {
-            continue;
+}
+
+/// Sogou publishes only the visible page and always reports GetCurrentPage=0.
+/// Count observed changes once on key down, never on releases or context reads.
+#[derive(Default)]
+pub(super) struct PageState {
+    number: i32,
+    last: Option<i32>,
+    capacity: i32,
+}
+
+impl PageState {
+    pub fn observe(&mut self, code: u32, before: &MenuProto, after: &MenuProto) {
+        let step = match code {
+            key::Next | key::equal | key::Right | key::Down => 1,
+            key::Prior | key::minus | key::Left | key::Up => -1,
+            _ => return,
         };
-        candidates.push(CandidateProto {
-            text: s.to_string(),
-            comment: String::new(),
-            quality: 0.0,
-        });
-    }
-    if candidates.is_empty() {
-        tsf_warn("[tsf-ui] candidate ui element yielded zero strings");
-        return None;
+        self.capacity = self.capacity.max(before.page_size).max(after.page_size);
+        if before.page_no != 0 || after.page_no != 0 {
+            self.number = after.page_no;
+            self.last = after.is_last_page.then_some(after.page_no);
+        } else if before.candidates != after.candidates {
+            self.number = self.number.saturating_add(step).max(0);
+            if step > 0 && after.num_candidates < self.capacity {
+                self.last = Some(self.number);
+            } else if self.last.is_some_and(|n| self.number > n) {
+                self.last = None;
+            }
+        } else if matches!(code, key::Next | key::equal) {
+            self.last = Some(self.number);
+        }
     }
 
-    tsf_step(format!(
-        "[tsf-ui] menu_from_ui_element_mgr -> {} candidates, selection={}",
-        count, selection
-    ));
-    Some(MenuProto {
-        candidates,
-        page_size: 9,
-        page_no: current_page as i32,
-        is_last_page: false,
-        highlighted_candidate_index: selection as i32,
-        num_candidates: count as i32,
-        select_keys: String::new(),
-    })
+    pub fn apply(&self, menu: &mut MenuProto) {
+        menu.page_size = menu.page_size.max(self.capacity);
+        if menu.page_no == 0 {
+            menu.page_no = self.number;
+            menu.is_last_page |= self.last == Some(self.number);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(labels: &[&str]) -> MenuProto {
+        let size = labels.len() as i32;
+        MenuProto {
+            page_size: size,
+            num_candidates: size,
+            candidates: labels
+                .iter()
+                .map(|s| CandidateProto {
+                    text: (*s).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn full_list_offsets_are_not_local_selection_indices() {
+        assert_eq!(page_bounds(&[0, 5, 10], 1, 13), Some((5, 10)));
+        assert_eq!(page_bounds(&[0, 5, 10], 2, 13), Some((10, 13)));
+        assert_eq!(page_bounds(&[0, 5, 10], 3, 13), None);
+        assert_eq!(page_bounds(&[0, 4, 4], 1, 5), None);
+        assert_eq!(page_bounds(&[0, 9], 0, 5), None);
+        assert_eq!(page_bounds(&[0], 0, 5), Some((0, 5)));
+    }
+
+    #[test]
+    fn only_uniform_single_display_padding_is_removed() {
+        let mut page = menu(&["你 ", "👋 ", "a b "]);
+        remove_display_padding(&mut page.candidates);
+        assert_eq!(page, menu(&["你", "👋", "a b"]));
+        for labels in [[" ", "ab "], ["ab ", "c"], ["a  ", "b "]] {
+            let mut page = menu(&labels);
+            remove_display_padding(&mut page.candidates);
+            assert_eq!(page, menu(&labels));
+        }
+    }
+
+    #[test]
+    fn page_observation_distinguishes_arrow_from_failed_forward_navigation() {
+        let mut pages = PageState::default();
+        let first = menu(&["a", "b"]);
+        let second = menu(&["c", "d"]);
+        pages.observe(key::Right, &first, &first);
+        let mut result = first.clone();
+        pages.apply(&mut result);
+        assert_eq!(result, first);
+        pages.observe(key::equal, &first, &second);
+        pages.observe(key::Next, &second, &second);
+        let mut result = second.clone();
+        pages.apply(&mut result);
+        pages.apply(&mut result);
+        assert_eq!(result.page_no, 1);
+        assert!(result.is_last_page);
+        pages.observe(key::minus, &second, &first);
+        let mut result = first.clone();
+        pages.apply(&mut result);
+        assert_eq!(result, first);
+        pages.observe(key::Next, &first, &second);
+        let mut last = menu(&["e"]);
+        pages.observe(key::Next, &second, &last);
+        pages.apply(&mut last);
+        assert_eq!(
+            (last.page_no, last.page_size, last.num_candidates),
+            (2, 2, 1)
+        );
+        assert!(last.is_last_page);
+    }
 }
