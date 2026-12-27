@@ -314,6 +314,46 @@ grep ime /etc/passwd
 # ime:x:1001:1001::/home/ime:/bin/bash
 ```
 
+### Network Isolation (iptables)
+
+Block new outbound connections from the dedicated `ime` account **on both IPv4 and IPv6**. IPv4 `iptables` rules do not cover IPv6. Apply the rules before starting Wine, including during installation and prefix updates. These OUTPUT rules do not restrict who can connect to the gRPC listener.
+
+On a fresh Debian host, install `iptables` and `iptables-persistent` first (`sudo apt install iptables iptables-persistent`). On an existing deployment, back up the saved configuration and add only missing rules. Inspect both OUTPUT chains before continuing: an earlier ACCEPT can bypass the restrictions below.
+
+```bash
+sudo iptables -S OUTPUT
+sudo ip6tables -S OUTPUT
+```
+
+Apply the policy in Bash. Do not start Wine if either address family fails verification.
+
+```bash
+set -euo pipefail
+ime_uid=$(id -u ime)
+
+# Existing IPv4 policy: reject NEW connections, including new loopback connections.
+# Replies to inbound gRPC requests are not NEW.
+sudo iptables -A OUTPUT -m owner --uid-owner "$ime_uid" \
+  -m conntrack --ctstate NEW -j REJECT --reject-with icmp-port-unreachable
+sudo iptables -A OUTPUT -d 127.0.0.1/32 -m owner --uid-owner "$ime_uid" -j ACCEPT
+
+# IPv6: exempt ::1 and established/related traffic, including gRPC replies.
+sudo ip6tables -A OUTPUT ! -d ::1/128 -m owner --uid-owner "$ime_uid" \
+  -m conntrack ! --ctstate ESTABLISHED,RELATED -j REJECT --reject-with icmp6-adm-prohibited
+
+# Verify both REJECT rules before saving. A syntax check alone cannot detect a missing rule.
+sudo iptables -C OUTPUT -m owner --uid-owner "$ime_uid" \
+  -m conntrack --ctstate NEW -j REJECT --reject-with icmp-port-unreachable
+sudo ip6tables -C OUTPUT ! -d ::1/128 -m owner --uid-owner "$ime_uid" \
+  -m conntrack ! --ctstate ESTABLISHED,RELATED -j REJECT --reject-with icmp6-adm-prohibited
+sudo netfilter-persistent save
+sudo sh -c 'iptables-restore --test < /etc/iptables/rules.v4 && ip6tables-restore --test < /etc/iptables/rules.v6'
+```
+
+Run local IPv4 gRPC clients and probes under a **different account** in the same network namespace. The IPv4 REJECT applies to new connections from `ime` even to `127.0.0.1`; the later ACCEPT does not override it.
+
+The saved rules contain a numeric UID. Recheck it if the service account changes. For a local-only test, use the host's own non-loopback IPv6 address (verify `ip -6 route get` reports `local` via `lo`). A new connection from `ime` should increment the REJECT counter in `sudo ip6tables -nvxL OUTPUT`; `::1` and replies to inbound requests should still work.
+
 ### Sogou 16.3 Green Package Installation
 
 Sogou 16.3 is installed from a "green" (portable) package obtained from: `https://bbs.wuyou.net/forum.php?mod=viewthread&tid=430198`
@@ -525,40 +565,6 @@ Key design choices:
 - **Three-stage stop** — `wineboot -e` (graceful WM_CLOSE) → `wineserver -w` (wait for registry flush) → `wineserver -k` (force kill as insurance).
 - **`ProtectSystem=strict`** — the entire filesystem is read-only except `ReadWritePaths`.
 - **`RuntimeDirectory=ime`** — creates `/run/ime` automatically for XDG runtime.
-
-### Network Isolation (iptables)
-
-Sogou 16.3 attempts to phone home for telemetry, updates, and cloud candidates. The `ime` user is firewalled to localhost only:
-
-```bash
-# Block all NEW outbound connections from uid 1001 (ime)
-sudo iptables -A OUTPUT -m owner --uid-owner 1001 \
-  -m conntrack --ctstate NEW -j REJECT --reject-with icmp-port-unreachable
-
-# Allow localhost (for gRPC listener)
-sudo iptables -A OUTPUT -d 127.0.0.1/32 -m owner --uid-owner 1001 -j ACCEPT
-
-# Persist across reboots
-sudo apt install iptables-persistent
-sudo netfilter-persistent save
-```
-
-Resulting rules:
-
-```
-*filter
-:INPUT ACCEPT
-:FORWARD ACCEPT
-:OUTPUT ACCEPT
--A OUTPUT -m owner --uid-owner 1001 -m conntrack --ctstate NEW -j REJECT
--A OUTPUT -d 127.0.0.1/32 -m owner --uid-owner 1001 -j ACCEPT
-COMMIT
-```
-
-This ensures:
-- gRPC clients can connect to port 50056 from the network (INPUT ACCEPT)
-- The Wine process can only talk to localhost (no Sogou telemetry/cloud/update traffic)
-- Established connections (e.g., inbound gRPC) continue working (conntrack `NEW` filter only)
 
 ### Service Management
 
