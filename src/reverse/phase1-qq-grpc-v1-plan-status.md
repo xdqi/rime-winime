@@ -1,7 +1,7 @@
 # Phase 1 QQ gRPC V1 Plan Alignment Status
 
 Source of truth: "Plan: Wine QQPinyin gRPC V1 (Debug-first)"
-Canonical path: /opt/sogou/src/memories/NWFjM2U2NzgtZTJlNS00YWVlLWIxYjQtZDFjNWEwNzVmYWIz/plan.md
+Phase A: [Contract freeze checklist](phase1-qq-grpc-v1-freeze-checklist.md)
 Date: 2026-04-05
 
 ## Drift note (for control)

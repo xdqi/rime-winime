@@ -4,7 +4,7 @@ Status: LOCKED
 Freeze revision: r1
 Freeze date: 2026-04-04
 
-Source plan: /opt/sogou/src/memories/NWFjM2U2NzgtZTJlNS00YWVlLWIxYjQtZDFjNWEwNzVmYWIz/plan.md
+Source plan: Wine QQPinyin gRPC V1 (Debug-first) — [plan status](phase1-qq-grpc-v1-plan-status.md)
 Applies to: /opt/sogou/src/ime-grpc-host, /opt/sogou/src/rime-grpc-proxy, /opt/sogou/src/grpc-contract
 
 ## Change-Control Rules

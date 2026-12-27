@@ -49,8 +49,7 @@ rime-winime/
 │   ├── rime-grpc-proxy-v2/   # v2 librime plugin (superseded)
 │   ├── ime-grpc-host-v2/     # Rust gRPC server
 │   ├── grpc-contract-v2/     # Protobuf service definition
-│   ├── reverse/              # Reverse engineering notes and POC scripts
-│   └── memories/             # Working notes from development
+│   └── reverse/              # Reverse engineering notes and POC scripts
 ├── docs/                     # Technical documentation
 │   ├── LLM_CONTEXT.md        # AI assistant context manual
 │   ├── ARCHITECTURE.md       # System architecture

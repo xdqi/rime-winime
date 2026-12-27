@@ -2,6 +2,9 @@
 
 > Full chronological narrative of the Sogou IME gRPC Bridge project.
 > Covers April 2–11, 2026 — ten days of intensive AI-assisted development.
+>
+> The working notes cited below are no longer in the source tree. To read a
+> versioned note, use `git show bdb4b7f:src/memories/<filename>`.
 
 ---
 
