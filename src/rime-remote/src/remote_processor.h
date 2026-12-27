@@ -6,6 +6,8 @@
 
 namespace rime {
 
+class Context;
+
 class RemoteProcessor : public Processor {
  public:
   explicit RemoteProcessor(const Ticket& ticket);
@@ -18,10 +20,16 @@ class RemoteProcessor : public Processor {
   void SyncContextFromBackend();
   // Fetch gRPC commit and call engine->CommitText().
   void SyncCommitFromBackend();
+  void RenderContext();
+  void OnSelect(Context* ctx);
+  void OnUpdate(Context* ctx);
   // Handle ascii_mode toggle with active composition.
   void HandleAsciiModeToggle(int keycode);
 
   an<RemoteSharedState> state_;
+  connection select_connection_;
+  connection update_connection_;
+  bool rendering_ = false;
   bool ascii_was_on_ = false;
 };
 

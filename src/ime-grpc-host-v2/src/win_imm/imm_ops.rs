@@ -1,3 +1,4 @@
+use crate::proto::rime_service_v2::{CandidateProto, MenuProto};
 use windows::core::{s, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HMODULE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -267,93 +268,78 @@ pub fn get_result_string(himc: HIMC) -> Option<String> {
     }
 }
 
-pub fn get_candidate_list(himc: HIMC) -> Option<crate::proto::rime_service_v2::MenuProto> {
-    unsafe {
-        let size = ImmGetCandidateListW(himc, 0, None, 0);
-        if size == 0 {
+pub fn get_candidate_list(himc: HIMC) -> Option<MenuProto> {
+    let size = unsafe { ImmGetCandidateListW(himc, 0, None, 0) };
+    if (size as usize) < std::mem::size_of::<CANDIDATELIST>() {
+        return None;
+    }
+    // DWORD alignment is required for the header and its variable offset array.
+    let mut words = vec![0u32; (size as usize).div_ceil(4)];
+    let copied = unsafe { ImmGetCandidateListW(himc, 0, Some(words.as_mut_ptr().cast()), size) };
+    if copied == 0 || copied > size {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), copied as usize) };
+    decode_candidates(bytes)
+}
+
+fn decode_candidates(bytes: &[u8]) -> Option<MenuProto> {
+    const HEADER: usize = std::mem::offset_of!(CANDIDATELIST, dwOffset) / 4;
+    let word = |i: usize| {
+        let raw = bytes.get(i * 4..i * 4 + 4)?;
+        Some(u32::from_le_bytes(raw.try_into().ok()?) as usize)
+    };
+    let count = word(2)?;
+    let selection = word(3)?;
+    let start = word(4)?;
+    let size = word(5)?;
+    let slots = (bytes.len() / 4).checked_sub(HEADER)?;
+    if count == 0 || count > slots {
+        return None;
+    }
+    let size = if size == 0 { count } else { size };
+    // A full CANDIDATELIST has absolute indices. Some IMEs instead return
+    // just the current page, with zero-padded slots before the real offsets.
+    let first = if start < count { start } else { 0 };
+    let end = first + size.min(count - first);
+    let mut base = HEADER;
+    while word(base)? == 0 {
+        base += 1;
+    }
+    if base - HEADER > slots - count {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    for index in first..end {
+        let offset = word(base + index)?;
+        // Never compact a broken list: that would select a different item.
+        if offset < (base + count) * 4 || offset % 2 != 0 {
             return None;
         }
-
-        let mut buffer: Vec<u8> = vec![0; size as usize];
-        let p_cand_list = buffer.as_mut_ptr() as *mut CANDIDATELIST;
-
-        let bytes_copied = ImmGetCandidateListW(himc, 0, Some(p_cand_list), size);
-        if bytes_copied == 0 {
-            return None;
-        }
-
-        let cand_list = &*p_cand_list;
-        let count = cand_list.dwCount as usize;
-        if count == 0 {
-            return None;
-        }
-
-        let mut candidates = Vec::new();
-
-        // The dwOffset array starts right after the fixed header fields.
-        // Some IMEs (e.g. Sogou on Wine) write zeros at the standard dwOffset
-        // positions and place the real offsets further into the buffer.
-        // Scan forward from dwOffset[0] to find the first non-zero value that
-        // looks like a valid string offset into the buffer.
-        let max_offset_slots = (size as usize - std::mem::offset_of!(CANDIDATELIST, dwOffset)) / 4;
-        let all_offsets = std::slice::from_raw_parts(cand_list.dwOffset.as_ptr(), max_offset_slots);
-
-        let mut base_idx = 0usize;
-        if all_offsets.first().copied().unwrap_or(0) == 0 {
-            // dwOffset[0] is zero — scan for the real offset array
-            for (idx, &val) in all_offsets.iter().enumerate() {
-                if val > 0 && val < size as u32 {
-                    base_idx = idx;
-                    break;
-                }
-            }
-        }
-
-        for i in 0..count {
-            let slot = base_idx + i;
-            if slot >= max_offset_slots {
+        let mut text = Vec::new();
+        let mut chars = bytes.get(offset..)?.chunks_exact(2);
+        loop {
+            let pair = chars.next()?;
+            let ch = u16::from_le_bytes([pair[0], pair[1]]);
+            if ch == 0 {
                 break;
             }
-            let offset = all_offsets[slot] as usize;
-            if offset == 0 || offset >= size as usize {
-                continue;
-            }
-            let string_ptr = buffer.as_ptr().add(offset) as *const u16;
-            let max_chars = (size as usize - offset) / 2;
-
-            let mut len = 0;
-            while len < max_chars && *string_ptr.add(len) != 0 {
-                len += 1;
-            }
-
-            let text = String::from_utf16_lossy(std::slice::from_raw_parts(string_ptr, len));
-
-            candidates.push(crate::proto::rime_service_v2::CandidateProto {
-                text,
-                comment: String::new(),
-                quality: 0.0,
-            });
+            text.push(ch);
         }
-
-        let page_size = if cand_list.dwPageSize > 0 {
-            cand_list.dwPageSize as i32
-        } else {
-            10
-        };
-        let page_no = if page_size > 0 {
-            (cand_list.dwPageStart as i32) / page_size
-        } else {
-            0
-        };
-
-        Some(crate::proto::rime_service_v2::MenuProto {
-            candidates,
-            page_size,
-            page_no,
-            is_last_page: false,
-            highlighted_candidate_index: cand_list.dwSelection as i32,
-            num_candidates: cand_list.dwCount as i32,
-            select_keys: String::new(),
-        })
+        candidates.push(CandidateProto {
+            text: String::from_utf16_lossy(&text),
+            ..Default::default()
+        });
     }
+    let selected = selection.checked_sub(start).unwrap_or(selection);
+    Some(MenuProto {
+        page_size: size.try_into().ok()?,
+        page_no: (start / size).try_into().ok()?,
+        // A full single-page snapshot alone cannot tell us if more exist.
+        is_last_page: end == count && (start != 0 || count < size),
+        highlighted_candidate_index: if selected < candidates.len() { selected as i32 } else { 0 },
+        num_candidates: candidates.len().try_into().ok()?,
+        candidates,
+        ..Default::default()
+    })
 }

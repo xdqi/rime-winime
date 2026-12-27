@@ -111,7 +111,8 @@ impl RimeService for RimeServerImpl {
     ) -> Result<Response<SelectCandidateResponse>, Status> {
         let req = request.into_inner();
         let session_id = req.session_id.parse::<usize>().unwrap_or(0);
-        let index = req.index as usize;
+        let index = usize::try_from(req.index)
+            .map_err(|_| Status::invalid_argument("negative candidate index"))?;
         let mut backend = self.backend.lock().await;
 
         let success = backend.select_candidate(session_id, index).await;

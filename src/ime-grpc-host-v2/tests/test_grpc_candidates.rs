@@ -1,0 +1,186 @@
+//! Run against a fresh, isolated Sogou or QQ Pinyin host, not a live service.
+//! GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --test test_grpc_candidates
+use ime_grpc_host_v2::proto::rime_service_v2::{
+    rime_service_client::RimeServiceClient, DestroySessionRequest, GetCommitRequest,
+    GetContextRequest, KeyEvent, MenuProto, OpenSessionRequest, ProcessKeyRequest,
+    RimeContextProto, SelectCandidateRequest,
+};
+use tonic::transport::Channel;
+use xkeysym::key;
+
+struct Client(RimeServiceClient<Channel>);
+
+impl Client {
+    async fn connect() -> Self {
+        let addr =
+            std::env::var("GRPC_SERVER_ADDR").unwrap_or_else(|_| "http://127.0.0.1:50051".into());
+        Self(RimeServiceClient::connect(addr).await.unwrap())
+    }
+
+    async fn open(&mut self) -> String {
+        self.0
+            .open_session(OpenSessionRequest::default())
+            .await
+            .unwrap()
+            .into_inner()
+            .session_id
+    }
+
+    async fn close(&mut self, id: &str) {
+        self.0
+            .destroy_session(DestroySessionRequest {
+                session_id: id.into(),
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn key(&mut self, id: &str, keycode: u32) {
+        let reply = self
+            .0
+            .process_key(ProcessKeyRequest {
+                session_id: id.into(),
+                key_event: Some(KeyEvent {
+                    keycode,
+                    modifier: 0,
+                }),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(reply.accepted, "key {keycode:#x}");
+    }
+
+    async fn type_word(&mut self, id: &str, word: &str) {
+        for byte in word.bytes() {
+            self.key(id, byte.into()).await;
+        }
+    }
+
+    async fn context(&mut self, id: &str) -> RimeContextProto {
+        self.0
+            .get_context(GetContextRequest {
+                session_id: id.into(),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .context
+            .unwrap()
+    }
+
+    async fn menu(&mut self, id: &str) -> MenuProto {
+        let menu = self.context(id).await.menu.expect("no candidate menu");
+        assert_eq!(menu.num_candidates as usize, menu.candidates.len());
+        assert!(menu.page_size >= menu.num_candidates);
+        assert!((0..menu.num_candidates).contains(&menu.highlighted_candidate_index));
+        menu
+    }
+
+    async fn commit(&mut self, id: &str) -> String {
+        self.0
+            .get_commit(GetCommitRequest {
+                session_id: id.into(),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .commit_text
+    }
+
+    async fn select(&mut self, id: &str, index: i32) -> bool {
+        self.0
+            .select_candidate_on_current_page(SelectCandidateRequest {
+                session_id: id.into(),
+                index,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .success
+    }
+}
+
+#[tokio::test]
+async fn closing_a_does_not_replace_b_or_mix_pending_commits() {
+    let mut client = Client::connect().await;
+    let a = client.open().await;
+    let b = client.open().await;
+    client.type_word(&b, "shi").await;
+    let before = client.context(&b).await;
+    client.close(&a).await;
+    let c = client.open().await;
+    assert_ne!(b, c);
+    assert_ne!(a, c);
+    client.type_word(&c, "ni").await;
+    assert_eq!(client.context(&b).await, before);
+    let first_c = client.menu(&c).await.candidates[0].text.clone();
+    client.key(&c, key::space).await;
+    client.key(&b, key::space).await;
+    assert_eq!(
+        client.commit(&b).await,
+        before.menu.unwrap().candidates[0].text
+    );
+    assert_eq!(client.commit(&c).await, first_c);
+    assert!(client.commit(&c).await.is_empty());
+    client.close(&b).await;
+    client.close(&c).await;
+}
+
+#[tokio::test]
+async fn paging_highlight_and_selection_use_the_visible_page() {
+    let mut client = Client::connect().await;
+    let id = client.open().await;
+    client.type_word(&id, "ni").await;
+    let first = client.menu(&id).await;
+    assert_eq!(first.page_no, 0);
+    assert!(first.num_candidates >= 2);
+    client.key(&id, key::Right).await;
+    assert_eq!(client.menu(&id).await.highlighted_candidate_index, 1);
+    client.key(&id, key::Left).await;
+    assert_eq!(client.menu(&id).await.highlighted_candidate_index, 0);
+    client.key(&id, key::Next).await;
+    let second = client.menu(&id).await;
+    assert_ne!(second.candidates, first.candidates);
+    assert_eq!(second.page_no, 1);
+    assert!(!client.select(&id, second.num_candidates).await);
+    assert_eq!(client.menu(&id).await, second);
+    client.key(&id, key::Prior).await;
+    assert_eq!(client.menu(&id).await.page_no, 0);
+    client.key(&id, key::Next).await;
+    // A fresh QQ snapshot may have just one entry after another session
+    // committed the same input. Check the actual page, not a fixed capacity.
+    let page = client.menu(&id).await;
+    assert_eq!(page.page_no, 1);
+    client.key(&id, key::Right).await;
+    let highlighted = client.menu(&id).await;
+    assert_eq!(highlighted.page_no, 1);
+    assert_eq!(highlighted.candidates, page.candidates);
+    assert_eq!(
+        highlighted.highlighted_candidate_index,
+        (page.num_candidates - 1).min(1)
+    );
+    assert!(client.select(&id, 0).await);
+    assert_eq!(client.commit(&id).await, highlighted.candidates[0].text);
+    assert!(client.context(&id).await.menu.is_none());
+    assert!(!client.select(&id, 0).await);
+    assert!(client.commit(&id).await.is_empty());
+    client.close(&id).await;
+}
+
+#[tokio::test]
+async fn v_mode_selection_is_not_a_numeric_keystroke() {
+    let mut client = Client::connect().await;
+    let id = client.open().await;
+    client.type_word(&id, "v123").await;
+    let menu = client.menu(&id).await;
+    client.key(&id, key::Next).await;
+    let end = client.menu(&id).await;
+    assert_eq!(end.candidates, menu.candidates);
+    assert!(end.is_last_page);
+    assert_eq!(end.page_no, 0);
+    assert!(client.select(&id, 1).await);
+    assert_eq!(client.commit(&id).await, menu.candidates[1].text);
+    assert!(client.commit(&id).await.is_empty());
+    client.close(&id).await;
+}

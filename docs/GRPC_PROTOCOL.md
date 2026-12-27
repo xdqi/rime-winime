@@ -40,12 +40,12 @@ Creates a new IME session on the server. Must be called before any other session
 | **Request** | | |
 | `schema_id` | `string` | Rime schema ID (e.g., `"remote"`). Informational; the backend IME decides its own schema. |
 | **Response** | | |
-| `session_id` | `string` | Opaque session identifier (UUID). Used in all subsequent RPCs. |
+| `session_id` | `string` | Opaque session identifier. Used in all subsequent RPCs. |
 
 **Server behavior:**
 - Creates a hidden Win32 window (HWND) and input method context (HIMC)
 - Activates the IME via `ImeSelect(himc, true)`
-- Returns a stable UUID for the session lifetime
+- Returns an opaque ID that the IMM32 adapter does not reuse during its lifetime
 
 ---
 
@@ -134,9 +134,9 @@ Selects a candidate by index on the current page.
 | `success` | `bool` | `true` if selection succeeded. |
 
 **Server behavior:**
-- Calls `NotifyIME(himc, NI_SELECTCANDIDATESTR, ...)` or equivalent mechanism
-- After selection, the IME may either commit text or update the composition (for multi-stage input)
-- Client should call `GetCommit()` after a successful selection to check for committed text
+- IMM32 checks the visible page, moves the native highlight and verifies the candidate list before confirming. Numeric keys are not universal selection keys.
+- A successful selection may commit text or advance a partial composition. A dismissed list alone is not a commit.
+- Refresh `GetCommit()` and `GetContext()` even after a declined or timed-out selection. Do not insert the display label as a substitute for committed text.
 
 ---
 
@@ -187,11 +187,13 @@ message MenuProto {
   int32 page_size = 2;                    // Max candidates per page
   int32 page_no = 3;                      // Current page (0-based)
   bool is_last_page = 4;                  // No more pages after this
-  int32 highlighted_candidate_index = 5;  // Currently highlighted entry
-  int32 num_candidates = 6;               // Total candidates across all pages
+  int32 highlighted_candidate_index = 5;  // Zero-based index on this page
+  int32 num_candidates = 6;               // Number of candidates in this snapshot
   string select_keys = 7;                 // Key labels for candidates (e.g., "12345")
 }
 ```
+
+IMM32 returns the visible page, not a concatenation of all pages. Some IMEs always report `dwPageStart=0`; the host then tracks observed page changes per session. A full page by itself does not prove that another page exists. In that case `is_last_page=false` means the end is not yet known. The stock Rime menu still uses its schema's page capacity, so configure it to accommodate the largest expected IME page.
 
 ### CompositionProto
 

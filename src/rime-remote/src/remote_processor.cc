@@ -80,11 +80,17 @@ RemoteProcessor::RemoteProcessor(const Ticket& ticket) : Processor(ticket) {
   // Register shared state so Segmentor/Translator can find it.
   RemoteStateRegistry::instance().Register(engine_, state_);
 
-  // Track initial ascii_mode.
-  ascii_was_on_ = engine_->context()->get_option("ascii_mode");
+  Context* ctx = engine_->context();
+  select_connection_ = ctx->select_notifier().connect(
+      [this](Context* ctx) { OnSelect(ctx); });
+  update_connection_ = ctx->update_notifier().connect(
+      [this](Context* ctx) { OnUpdate(ctx); });
+  ascii_was_on_ = ctx->get_option("ascii_mode");
 }
 
 RemoteProcessor::~RemoteProcessor() {
+  select_connection_.disconnect();
+  update_connection_.disconnect();
   RemoteStateRegistry::instance().Unregister(engine_);
   if (state_->grpc_session_open && state_->client) {
     state_->client->DestroySession(state_->session_id);
@@ -162,8 +168,50 @@ ProcessResult RemoteProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
     return kNoop;
   }
 
-  // Backend accepted (or timed out but context changed).  Treat as accepted.
+  RenderContext();
+  return kAccepted;
+}
 
+void RemoteProcessor::OnSelect(Context* ctx) {
+  if (rendering_ || !state_->grpc_session_open || !state_->has_context())
+    return;
+
+  // The engine's OnSelect runs first and may append an empty segment.
+  // Save the page-local index before refreshing the composition.
+  const auto& composition = ctx->composition();
+  for (auto it = composition.rbegin(); it != composition.rend(); ++it) {
+    if (it->start == it->end)
+      continue;
+    if (!it->HasTag("remote") || it->status < Segment::kSelected ||
+        it->selected_index >= state_->context().candidates.size())
+      return;
+    const int index = static_cast<int>(it->selected_index);
+    // Even a timed-out or declined selection may have changed the IME.
+    // Never commit a display label locally, or retry the same selection.
+    state_->client->SelectCandidateOnCurrentPage(state_->session_id, index);
+    SyncCommitFromBackend();
+    SyncContextFromBackend();
+    RenderContext();
+    return;
+  }
+}
+
+void RemoteProcessor::OnUpdate(Context* ctx) {
+  if (rendering_ || ctx->IsComposing() || !state_->grpc_session_open ||
+      !state_->has_context())
+    return;
+
+  // An external Clear (including focus loss or a local commit) has already
+  // finalized the frontend. Cancel the IME rather than replay its old input.
+  state_->ClearContext();
+  state_->client->ProcessKey(state_->session_id, 0xff1b /* Escape */, 0);
+  std::string discard;
+  state_->client->GetCommit(state_->session_id, &discard);
+}
+
+void RemoteProcessor::RenderContext() {
+  Context* ctx = engine_->context();
+  rendering_ = true;
   // If context has composition, inject input to trigger Compose pipeline.
   if (state_->has_context()) {
     const auto& rc = state_->context();
@@ -202,6 +250,10 @@ ProcessResult RemoteProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
         static_cast<size_t>(rc.cursor_pos) < input_text.length()) {
       ctx->set_caret_pos(static_cast<size_t>(rc.cursor_pos));
     }
+    if (rc.highlighted_candidate_index >= 0 &&
+        static_cast<size_t>(rc.highlighted_candidate_index) < rc.candidates.size()) {
+      ctx->Highlight(static_cast<size_t>(rc.highlighted_candidate_index));
+    }
   } else {
     // Backend accepted but no composition (e.g. committed everything).
     if (ctx->IsComposing()) {
@@ -209,7 +261,7 @@ ProcessResult RemoteProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
     }
   }
 
-  return kAccepted;
+  rendering_ = false;
 }
 
 void RemoteProcessor::SyncContextFromBackend() {
@@ -236,16 +288,15 @@ void RemoteProcessor::SyncContextFromBackend() {
     rc.is_last_page = menu.is_last_page();
     rc.highlighted_candidate_index = menu.highlighted_candidate_index();
     rc.select_keys = menu.select_keys();
-    rc.candidates.reserve(menu.num_candidates());
-    for (int i = 0; i < menu.num_candidates(); ++i) {
-      const auto& c = menu.candidates(i);
+    rc.candidates.reserve(menu.candidates_size());
+    for (const auto& c : menu.candidates()) {
       rc.candidates.push_back({c.text(), c.comment()});
     }
   }
   rc.commit_text_preview = proto.commit_text_preview();
 
   // Apply v_mode select_keys override.
-  if (!rc.preedit.empty() && rc.page_size > 0 &&
+  if (rc.select_keys.empty() && !rc.preedit.empty() && rc.page_size > 0 &&
       state_->client->HasVModeRegex()) {
     bool is_vmode = state_->client->MatchesVMode(rc.preedit);
     const char* alpha_keys = "abcdefghij";
@@ -306,20 +357,13 @@ void RemoteProcessor::HandleAsciiModeToggle(int keycode) {
     return;
   }
 
-  // --- commit_text ---
-  // ascii_composer called ConfirmCurrentSelection() which does NOT auto-
-  // commit (no _auto_commit option).  Send Space to the backend to get the
-  // real candidate text, clear local composition, then emit backend's commit.
+  // A complete ConfirmCurrentSelection was handled by OnSelect. If a
+  // composition remains, finish it before clearing the local snapshot.
   if (style == RemoteSharedState::kSwitchCommitText) {
     state_->client->ProcessKey(state_->session_id, 0x20 /* space */, 0);
-    ctx->Clear();
-    std::string commit_text;
-    if (state_->client->GetCommit(state_->session_id, &commit_text) &&
-        !commit_text.empty()) {
-      engine_->CommitText(commit_text);
-      LOG(INFO) << "[remote] ascii_toggle commit_text: " << commit_text;
-    }
+    SyncCommitFromBackend();
     state_->ClearContext();
+    ctx->Clear();
     return;
   }
 
@@ -329,8 +373,8 @@ void RemoteProcessor::HandleAsciiModeToggle(int keycode) {
     state_->client->ProcessKey(state_->session_id, 0xFF1B /* Escape */, 0);
     std::string discard;
     state_->client->GetCommit(state_->session_id, &discard);
-    ctx->Clear();
     state_->ClearContext();
+    ctx->Clear();
     return;
   }
 

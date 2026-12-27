@@ -1,3 +1,4 @@
+use crate::proto::rime_service_v2::MenuProto;
 use std::sync::Once;
 use windows::core::w;
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
@@ -36,6 +37,44 @@ fn ensure_window_class() {
     });
 }
 
+// Some IMEs publish only the visible page, always with dwPageStart = 0.
+// Track observed transitions, not key presses or GetContext poll counts.
+#[derive(Default)]
+pub(super) struct PageState {
+    number: i32,
+    last: Option<i32>,
+}
+
+impl PageState {
+    pub(super) fn navigate(&mut self, before: &MenuProto, after: Option<&MenuProto>, delta: i32) {
+        let Some(after) = after else {
+            *self = Self::default();
+            return;
+        };
+        if before.page_no != 0 || after.page_no != 0 {
+            // A real page offset from the IME takes precedence.
+            self.number = after.page_no;
+            self.last = after.is_last_page.then_some(after.page_no);
+        } else if before.candidates != after.candidates {
+            self.number = self.number.saturating_add(delta).max(0);
+            if after.is_last_page || after.num_candidates < before.page_size && delta > 0 {
+                self.last = Some(self.number);
+            } else if self.last.is_some_and(|n| n < self.number) {
+                self.last = None;
+            }
+        } else if delta > 0 {
+            self.last = Some(self.number);
+        }
+    }
+
+    pub(super) fn apply(&self, menu: &mut MenuProto) {
+        if menu.page_no == 0 {
+            menu.page_no = self.number;
+            menu.is_last_page |= self.last == Some(self.number);
+        }
+    }
+}
+
 pub struct WinImmSession {
     pub session_id: usize,
     pub hwnd: HWND,
@@ -43,6 +82,7 @@ pub struct WinImmSession {
     pub himc: HIMC,
     pub h_ime_module: HMODULE,
     pub pending_commit: Option<String>,
+    pub(super) pages: PageState,
 }
 
 impl WinImmSession {
@@ -143,6 +183,7 @@ impl WinImmSession {
                 himc,
                 h_ime_module,
                 pending_commit: None,
+                pages: PageState::default(),
             })
         }
     }

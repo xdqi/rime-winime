@@ -12,13 +12,13 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{BOOL, LPARAM, WPARAM};
 use windows::Win32::UI::Input::Ime::{
-    CPS_COMPLETE, GCS_RESULTSTR, IMN_SETCONVERSIONMODE, IMN_SETOPENSTATUS, ISC_SHOWUIALL,
-    ImmGetDefaultIMEWnd, ImmNotifyIME, ImmSetOpenStatus, NI_COMPOSITIONSTR,
-    NI_SELECTCANDIDATESTR, NOTIFY_IME_INDEX,
+    GCS_RESULTSTR, IMN_SETCONVERSIONMODE, IMN_SETOPENSTATUS, ISC_SHOWUIALL,
+    ImmGetDefaultIMEWnd, ImmSetOpenStatus,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, SetKeyboardState, ToUnicode, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_LCONTROL,
-    VK_LMENU, VK_LSHIFT, VK_MENU, VK_SHIFT, VK_RETURN,
+    VK_DOWN, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_MENU, VK_NEXT, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetWindowThreadProcessId, PeekMessageW, SendMessageW, TranslateMessage, MSG,
@@ -39,6 +39,8 @@ struct PumpResult {
 pub struct ImmRimeAdapter {
     ime_functions: Option<ImeFunctions>,
     sessions: HashMap<usize, session::WinImmSession>,
+    last_session_id: usize,
+    active_session: Option<usize>,
     show_window: bool,
 }
 
@@ -79,6 +81,8 @@ impl ImmRimeAdapter {
         Self {
             ime_functions,
             sessions: HashMap::new(),
+            last_session_id: 0,
+            active_session: None,
             show_window,
         }
     }
@@ -92,10 +96,7 @@ impl ImmRimeAdapter {
         session.pending_commit = Some(s);
     }
 
-    fn pump_messages_for_hwnd(
-        session: &mut session::WinImmSession,
-        filter_hwnd: Option<windows::Win32::Foundation::HWND>,
-    ) -> PumpResult {
+    fn pump_window_messages(session: &mut session::WinImmSession) -> PumpResult {
         let mut out = PumpResult {
             result_text: String::new(),
             char_text: String::new(),
@@ -105,19 +106,20 @@ impl ImmRimeAdapter {
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
             let mut count = 0usize;
-            let hwnd_filter = filter_hwnd.unwrap_or_default();
+            // A thread owns many sessions. Filtering on the parent also covers
+            // its EDIT child, without consuming a sibling's pending result.
+            let hwnd_filter = session.hwnd;
 
             while count < MAX_PUMP_MESSAGES
                 && PeekMessageW(&mut msg, hwnd_filter, 0, 0, PM_REMOVE).as_bool()
             {
                 count += 1;
                 tracing::debug!(
-                    "pump_messages: hwnd=0x{:X} msg=0x{:X} wp=0x{:X} lp=0x{:X} filter={}",
+                    "pump_messages: hwnd=0x{:X} msg=0x{:X} wp=0x{:X} lp=0x{:X}",
                     msg.hwnd.0 as usize,
                     msg.message,
                     msg.wParam.0,
                     msg.lParam.0 as usize,
-                    if filter_hwnd.is_some() { "window" } else { "thread" }
                 );
 
                 if msg.message == WM_IME_COMPOSITION
@@ -141,39 +143,31 @@ impl ImmRimeAdapter {
         out
     }
 
-    fn pump_window_messages(session: &mut session::WinImmSession) -> PumpResult {
-        Self::pump_messages_for_hwnd(session, Some(session.target_hwnd))
-    }
-
-    fn pump_thread_messages(session: &mut session::WinImmSession) -> PumpResult {
-        Self::pump_messages_for_hwnd(session, None)
-    }
-
-    fn harvest_thread_messages(session: &mut session::WinImmSession, reason: &str) {
-        let pumped = Self::pump_thread_messages(session);
+    fn harvest_window_messages(session: &mut session::WinImmSession, reason: &str) {
+        let pumped = Self::pump_window_messages(session);
         let target_text = crate::win_imm::imm_ops::get_window_text(session.target_hwnd);
         if !pumped.result_text.is_empty() {
             tracing::info!(
-                "harvest_thread_messages({reason}): commit={:?} target_text={:?}",
+                "harvest_window_messages({reason}): commit={:?} target_text={:?}",
                 pumped.result_text,
                 target_text
             );
             Self::append_commit(session, &pumped.result_text);
         } else if !pumped.char_text.is_empty() {
             tracing::info!(
-                "harvest_thread_messages({reason}): commit(char)={:?} target_text={:?}",
+                "harvest_window_messages({reason}): commit(char)={:?} target_text={:?}",
                 pumped.char_text,
                 target_text
             );
             Self::append_commit(session, &pumped.char_text);
         } else if pumped.saw_result_message {
             tracing::warn!(
-                "harvest_thread_messages({reason}): saw GCS_RESULTSTR message but result text was empty; target_text={:?}",
+                "harvest_window_messages({reason}): saw GCS_RESULTSTR message but result text was empty; target_text={:?}",
                 target_text
             );
         } else if !target_text.is_empty() {
             tracing::info!(
-                "harvest_thread_messages({reason}): no message-derived commit; target_text={:?}",
+                "harvest_window_messages({reason}): no message-derived commit; target_text={:?}",
                 target_text
             );
         }
@@ -241,7 +235,7 @@ impl ImmRimeAdapter {
             }
         }
 
-        let _ = Self::pump_thread_messages(session);
+        let _ = Self::pump_window_messages(session);
     }
 
     fn dispatch_ime_transmsgs(
@@ -325,6 +319,31 @@ impl ImmRimeAdapter {
         out
     }
 
+    fn set_active_session(&mut self, next: Option<usize>) {
+        if self.active_session == next {
+            return;
+        }
+        if let Some(activate) = self.ime_functions.and_then(|ime| ime.set_active_context) {
+            for (id, active) in [(self.active_session, false), (next, true)] {
+                if let Some(session) = id.and_then(|id| self.sessions.get_mut(&id)) {
+                    unsafe {
+                        let _ = activate(session.himc, BOOL::from(active));
+                    }
+                    Self::harvest_window_messages(session, "activation");
+                }
+            }
+        }
+        self.active_session = next;
+    }
+
+    fn active_session_mut(&mut self, id: usize) -> Option<&mut session::WinImmSession> {
+        if !self.sessions.contains_key(&id) {
+            return None;
+        }
+        self.set_active_session(Some(id));
+        self.sessions.get_mut(&id)
+    }
+
     pub async fn process_vk(
         &mut self,
         session_id: usize,
@@ -332,11 +351,10 @@ impl ImmRimeAdapter {
         modifiers: u32,
         is_keyup: bool,
     ) -> bool {
-        let Some(session) = self.sessions.get_mut(&session_id) else {
+        let Some(ime) = self.ime_functions else {
             return false;
         };
-
-        let Some(ime) = self.ime_functions.as_ref() else {
+        let Some(session) = self.active_session_mut(session_id) else {
             return false;
         };
 
@@ -348,6 +366,17 @@ impl ImmRimeAdapter {
         {
             return false;
         }
+
+        let direction = match vk {
+            VK_NEXT | VK_OEM_PLUS | VK_RIGHT | VK_DOWN if modifiers == 0 => 1,
+            VK_PRIOR | VK_OEM_MINUS | VK_LEFT | VK_UP if modifiers == 0 => -1,
+            _ => 0,
+        };
+        let previous_page = if direction != 0 && !is_keyup {
+            imm_ops::get_candidate_list(session.himc)
+        } else {
+            None
+        };
 
         let mut key_state = [0u8; 256];
         let is_shift = (modifiers & 1) != 0;
@@ -431,7 +460,7 @@ impl ImmRimeAdapter {
             tracing::debug!("ImmTranslateMessage => {}", translated);
         }
 
-        let mut pumped = Self::pump_thread_messages(session);
+        let mut pumped = Self::pump_window_messages(session);
         if !pumped.result_text.is_empty() {
             tracing::info!("commit: '{}'", pumped.result_text);
             Self::append_commit(session, &pumped.result_text);
@@ -449,7 +478,7 @@ impl ImmRimeAdapter {
         tracing::debug!("ImeProcessKey => {}", direct_consumed);
 
         if direct_consumed {
-            let direct = Self::dispatch_ime_transmsgs(session, ime, ime_uvirt, &key_state);
+            let direct = Self::dispatch_ime_transmsgs(session, &ime, ime_uvirt, &key_state);
             if !direct.result_text.is_empty() {
                 tracing::info!("commit: '{}'", direct.result_text);
                 Self::append_commit(session, &direct.result_text);
@@ -461,7 +490,7 @@ impl ImmRimeAdapter {
                     "ImeToAsciiEx signaled GCS_RESULTSTR but ImmGetCompositionStringW returned empty"
                 );
             }
-            pumped = Self::pump_thread_messages(session);
+            pumped = Self::pump_window_messages(session);
             if !pumped.result_text.is_empty() {
                 tracing::info!("commit(post-direct): '{}'", pumped.result_text);
                 Self::append_commit(session, &pumped.result_text);
@@ -482,7 +511,7 @@ impl ImmRimeAdapter {
                     LPARAM(keyup_lparam as isize),
                 );
             }
-            let keyup_pumped = Self::pump_thread_messages(session);
+            let keyup_pumped = Self::pump_window_messages(session);
             if !keyup_pumped.result_text.is_empty() {
                 tracing::info!("commit(keyup): '{}'", keyup_pumped.result_text);
                 Self::append_commit(session, &keyup_pumped.result_text);
@@ -492,12 +521,28 @@ impl ImmRimeAdapter {
             }
         }
 
-        accepted || direct_consumed
+        let handled = accepted || direct_consumed;
+        if !is_keyup && handled {
+            if let Some(before) = previous_page {
+                let after = imm_ops::get_candidate_list(session.himc);
+                // Arrows can cross a page boundary, but staying on the same
+                // page is not evidence that it is the last page.
+                if matches!(vk, VK_NEXT | VK_PRIOR | VK_OEM_PLUS | VK_OEM_MINUS)
+                    || after.as_ref().map_or(true, |m| m.candidates != before.candidates)
+                {
+                    session.pages.navigate(&before, after.as_ref(), direction);
+                }
+            } else if !matches!(vk, VK_SHIFT | VK_LSHIFT) {
+                session.pages = Default::default();
+            }
+        }
+        handled
     }
 }
 
 impl Drop for ImmRimeAdapter {
     fn drop(&mut self) {
+        self.set_active_session(None);
         for (_, session) in self.sessions.drain() {
             if let Some(ime) = &self.ime_functions {
                 unsafe {
@@ -512,11 +557,16 @@ impl Drop for ImmRimeAdapter {
 #[tonic::async_trait]
 impl RimeBackend for ImmRimeAdapter {
     async fn open_session(&mut self) -> Option<usize> {
-        let id = self.sessions.len() + 1;
+        // Never recycle a handle: a late RPC for a closed session must not reach
+        // another client, even when a lower-numbered session was closed first.
+        let id = self.last_session_id.checked_add(1)?;
         let ime = self.ime_functions?;
         match session::WinImmSession::create(id, ime.h_module, self.show_window) {
             Ok(mut session) => {
+                self.set_active_session(None);
                 Self::activate_ime_context(&mut session, &ime);
+                self.active_session = Some(id);
+                self.last_session_id = id;
                 self.sessions.insert(id, session);
                 Some(id)
             }
@@ -525,6 +575,9 @@ impl RimeBackend for ImmRimeAdapter {
     }
 
     async fn destroy_session(&mut self, session_id: usize) {
+        if self.active_session == Some(session_id) {
+            self.set_active_session(None);
+        }
         if let Some(session) = self.sessions.remove(&session_id) {
             if let Some(ime) = &self.ime_functions {
                 unsafe {
@@ -561,7 +614,7 @@ impl RimeBackend for ImmRimeAdapter {
 
         self.process_vk(
             session_id,
-            crate::win_imm::vk_map::rime_to_vk(key.keycode),
+            vk_map::rime_to_vk(key.keycode),
             win_mod,
             is_keyup,
         )
@@ -570,9 +623,12 @@ impl RimeBackend for ImmRimeAdapter {
 
     async fn get_context(&mut self, session_id: usize) -> RimeContextProto {
         if let Some(session) = self.sessions.get_mut(&session_id) {
-            Self::harvest_thread_messages(session, "get_context");
+            Self::harvest_window_messages(session, "get_context");
             let comp_str = crate::win_imm::imm_ops::get_composition_string(session.himc);
-            let menu_proto = crate::win_imm::imm_ops::get_candidate_list(session.himc);
+            let mut menu_proto = imm_ops::get_candidate_list(session.himc);
+            if let Some(menu) = &mut menu_proto {
+                session.pages.apply(menu);
+            }
 
             let mut context = RimeContextProto {
                 composition: None,
@@ -602,234 +658,74 @@ impl RimeBackend for ImmRimeAdapter {
 
     async fn get_commit(&mut self, session_id: usize) -> Option<String> {
         self.sessions.get_mut(&session_id).and_then(|session| {
-            Self::harvest_thread_messages(session, "get_commit");
+            Self::harvest_window_messages(session, "get_commit");
             session.pending_commit.take()
         })
     }
 
     async fn select_candidate(&mut self, session_id: usize, index: usize) -> bool {
-        let Some(ime) = self.ime_functions else {
+        let Some(session) = self.active_session_mut(session_id) else {
             return false;
         };
-        let Some(session) = self.sessions.get(&session_id) else {
+        Self::harvest_window_messages(session, "before_selection");
+        let Some(mut menu) = imm_ops::get_candidate_list(session.himc) else {
             return false;
         };
+        if index >= menu.candidates.len() || session.pending_commit.is_some() {
+            return false;
+        }
+        let target = index as i32;
+        tracing::info!(session_id, index, "select_candidate");
 
-        let before_comp = crate::win_imm::imm_ops::get_composition_string(session.himc)
-            .map(|comp| comp.text)
-            .unwrap_or_default();
-        let before_menu = crate::win_imm::imm_ops::get_candidate_list(session.himc)
-            .map(|menu| {
-                menu.candidates
-                    .into_iter()
-                    .map(|cand| cand.text)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        tracing::info!(
-            "select_candidate: session={} index={} before_comp={:?} before_candidates={:?}",
-            session_id,
-            index,
-            before_comp,
-            before_menu
-        );
-
-        let selection_vk = match index {
-            0..=8 => Some((b'1' + index as u8) as u32),
-            9 => Some(b'0' as u32),
-            _ => None,
-        };
-
-        if let Some(selection_vk) = selection_vk {
-            tracing::info!(
-                "select_candidate: trying numeric selection key first, index={} vk=0x{:X}",
-                index,
-                selection_vk
-            );
-            let selected_by_key = self
-                .process_vk(session_id, VIRTUAL_KEY(selection_vk as u16), 0, false)
-                .await;
-            tracing::info!(
-                "select_candidate: process_vk(selection) => {}",
-                selected_by_key
-            );
-
-            // Read post-selection snapshot into locals, then release the borrow
-            // before potentially calling process_vk again for Return confirmation.
-            let (keyed_comp, keyed_result, keyed_menu, has_pending) = {
-                if let Some(session) = self.sessions.get(&session_id) {
-                    let kc = crate::win_imm::imm_ops::get_composition_string(session.himc)
-                        .map(|comp| comp.text)
-                        .unwrap_or_default();
-                    let kr = crate::win_imm::imm_ops::get_result_string(session.himc)
-                        .unwrap_or_default();
-                    let km = crate::win_imm::imm_ops::get_candidate_list(session.himc)
-                        .map(|menu| {
-                            menu.candidates
-                                .into_iter()
-                                .map(|cand| cand.text)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let hp = session.pending_commit.is_some();
-                    tracing::info!(
-                        "select_candidate: after numeric key comp={:?} result={:?} candidates={:?} pending_commit={}",
-                        kc, kr, km, hp
-                    );
-                    (kc, kr, km, hp)
-                } else {
-                    (String::new(), String::new(), Vec::new(), false)
-                }
+        // Numeric keys can extend the input (e.g. a calculator), and Return
+        // can commit raw input. Move the *IME's* highlight and verify every
+        // step before confirming. Some lists use vertical navigation only.
+        while menu.highlighted_candidate_index != target {
+            let current = menu.highlighted_candidate_index;
+            let (horizontal, vertical, step) = if current < target {
+                (VK_RIGHT, VK_DOWN, 1)
+            } else {
+                (VK_LEFT, VK_UP, -1)
             };
-
-            if has_pending
-                || keyed_comp != before_comp
-                || keyed_menu != before_menu
-                || !keyed_result.is_empty()
-                || selected_by_key
-            {
-                // The IME consumed the numeric selection key. When composition survives
-                // (e.g. QQ Pinyin two-step select+confirm), send Return to finalize.
-                // When composition is already cleared, the IME consumed the result
-                // internally (e.g. Sogou64); return true but no commit to harvest.
-                if !keyed_comp.is_empty() && !has_pending {
-                    tracing::info!(
-                        "select_candidate: composition still present after numeric key, sending Return to confirm"
-                    );
-                    self.process_vk(session_id, VK_RETURN, 0, false).await;
-                    if let Some(session) = self.sessions.get_mut(&session_id) {
-                        Self::harvest_thread_messages(session, "select_candidate_return_confirm");
-                    }
+            for arrow in [horizontal, vertical] {
+                self.process_vk(session_id, arrow, 0, false).await;
+                let session = &self.sessions[&session_id];
+                let Some(next) = imm_ops::get_candidate_list(session.himc) else {
+                    return false;
+                };
+                if next.candidates != menu.candidates || session.pending_commit.is_some() {
+                    return false;
                 }
-                return true;
+                if next.highlighted_candidate_index == current + step {
+                    menu = next;
+                    break;
+                }
+                if next.highlighted_candidate_index != current || arrow == vertical {
+                    return false;
+                }
             }
         }
 
-        let Some(session) = self.sessions.get_mut(&session_id) else {
+        let before = imm_ops::get_composition_string(self.sessions[&session_id].himc)
+            .map(|c| c.text);
+        let accepted = self.process_vk(session_id, VK_SPACE, 0, false).await;
+        let session = &self.sessions[&session_id];
+        if session.pending_commit.is_some() {
+            return true;
+        }
+        let after = imm_ops::get_composition_string(session.himc).map(|c| c.text);
+        let remaining = imm_ops::get_candidate_list(session.himc);
+        if !accepted || after.is_none() {
+            // A dismissed list is not proof of a commit (nor is stale GCS_RESULTSTR).
             return false;
-        };
-
-        unsafe {
-            let notified = ime
-                .notify_ime
-                .map(|notify_ime| {
-                    notify_ime(
-                        session.himc,
-                        NI_SELECTCANDIDATESTR.0,
-                        0,
-                        index as u32,
-                    )
-                })
-                .unwrap_or_else(|| {
-                    ImmNotifyIME(
-                        session.himc,
-                        NI_SELECTCANDIDATESTR,
-                        NOTIFY_IME_INDEX(0),
-                        index as u32,
-                    )
-                });
-            tracing::info!(
-                "select_candidate: NotifyIME(NI_SELECTCANDIDATESTR, index={}) => {}",
-                index,
-                notified.as_bool()
-            );
         }
-
-        let mut pumped = Self::pump_thread_messages(session);
-        tracing::info!(
-            "select_candidate: pumped result_text={:?} char_text={:?} saw_result_message={}",
-            pumped.result_text,
-            pumped.char_text,
-            pumped.saw_result_message
-        );
-        if !pumped.result_text.is_empty() {
-            Self::append_commit(session, &pumped.result_text);
-        } else if !pumped.char_text.is_empty() {
-            Self::append_commit(session, &pumped.char_text);
+        if before != after || remaining.as_ref() != Some(&menu) {
+            // A partial selection advanced composition. Let the user finish it.
+            return true;
         }
-        let after_comp = crate::win_imm::imm_ops::get_composition_string(session.himc)
-            .map(|comp| comp.text)
-            .unwrap_or_default();
-        let after_result =
-            crate::win_imm::imm_ops::get_result_string(session.himc).unwrap_or_default();
-        let after_target_text = crate::win_imm::imm_ops::get_window_text(session.target_hwnd);
-        let after_menu = crate::win_imm::imm_ops::get_candidate_list(session.himc)
-            .map(|menu| {
-                menu.candidates
-                    .into_iter()
-                    .map(|cand| cand.text)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        tracing::info!(
-            "select_candidate: after_comp={:?} after_result={:?} after_target_text={:?} after_candidates={:?} pending_commit={:?}",
-            after_comp,
-            after_result,
-            after_target_text,
-            after_menu,
-            session.pending_commit
-        );
-
-        if session.pending_commit.is_none()
-            && after_comp == before_comp
-            && after_menu == before_menu
-            && !before_comp.is_empty()
-        {
-            tracing::info!(
-                "select_candidate: selection produced no visible state change; trying NotifyIME(NI_COMPOSITIONSTR, CPS_COMPLETE)"
-            );
-            unsafe {
-                let committed = ime
-                    .notify_ime
-                    .map(|notify_ime| {
-                        notify_ime(session.himc, NI_COMPOSITIONSTR.0, CPS_COMPLETE.0, 0)
-                    })
-                    .unwrap_or_else(|| ImmNotifyIME(session.himc, NI_COMPOSITIONSTR, CPS_COMPLETE, 0));
-                tracing::info!(
-                    "select_candidate: NotifyIME(NI_COMPOSITIONSTR, CPS_COMPLETE) => {}",
-                    committed.as_bool()
-                );
-            }
-
-            let generated = crate::win_imm::imm_ops::imm_generate_message(session.himc);
-            tracing::info!("select_candidate: ImmGenerateMessage(himc) => {}", generated);
-
-            pumped = Self::pump_thread_messages(session);
-            tracing::info!(
-                "select_candidate: commit pump result_text={:?} char_text={:?} saw_result_message={}",
-                pumped.result_text,
-                pumped.char_text,
-                pumped.saw_result_message
-            );
-            if !pumped.result_text.is_empty() {
-                Self::append_commit(session, &pumped.result_text);
-            } else if !pumped.char_text.is_empty() {
-                Self::append_commit(session, &pumped.char_text);
-            }
-
-            let final_comp = crate::win_imm::imm_ops::get_composition_string(session.himc)
-                .map(|comp| comp.text)
-                .unwrap_or_default();
-            let final_result =
-                crate::win_imm::imm_ops::get_result_string(session.himc).unwrap_or_default();
-            let final_target_text = crate::win_imm::imm_ops::get_window_text(session.target_hwnd);
-            let final_menu = crate::win_imm::imm_ops::get_candidate_list(session.himc)
-                .map(|menu| {
-                    menu.candidates
-                        .into_iter()
-                        .map(|cand| cand.text)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            tracing::info!(
-                "select_candidate: final_comp={:?} final_result={:?} final_target_text={:?} final_candidates={:?} pending_commit={:?}",
-                final_comp,
-                final_result,
-                final_target_text,
-                final_menu,
-                session.pending_commit
-            );
-        }
-        true
+        // Two-stage confirmation: Space was consumed but left exactly the
+        // same composition, candidates and selected item in place.
+        self.process_vk(session_id, VK_RETURN, 0, false).await;
+        self.sessions[&session_id].pending_commit.is_some()
     }
 }
