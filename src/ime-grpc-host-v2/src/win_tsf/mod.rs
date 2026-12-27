@@ -114,7 +114,7 @@ struct TsfSession {
     text: Arc<TextStoreInner>,
     pending_commit: Option<String>,
     pages: tsf_candidates::PageState,
-    show_window: bool,
+    capture_editor: bool,
     // Drop all document interfaces before deactivating the TIP and uninitializing COM.
     sta: Apartment,
 }
@@ -660,10 +660,10 @@ impl Apartment {
                 doc_mgr,
                 context: ctx,
                 text_store: store_iface,
+                capture_editor: text_inner.is_headless_editor(),
                 text: text_inner,
                 pending_commit: None,
                 pages: Default::default(),
-                show_window: false,
                 sta: self,
             })
         }
@@ -780,9 +780,15 @@ impl TsfSession {
         }
 
         // An IME can finish a composition by pasting into the focused control
-        // instead of writing the text store. Only sample this key's edit on an
-        // explicitly enabled private desktop, not ambient clipboard contents.
-        let capture_edit = self.show_window && !is_keyup && text.begin_editor_input();
+        // instead of writing the text store. Sample only this key's edit, not
+        // ambient clipboard contents or text left over from an earlier key.
+        let capture_edit = self.capture_editor && !is_keyup && text.is_composing();
+        if capture_edit && !text.begin_editor_input() {
+            // The TIP may paste to another session even when its own TSF
+            // document still has focus. Do not dispatch an unrouteable key.
+            tracing::warn!("TSF editor unavailable, refusing key");
+            return false;
+        }
         let handled = unsafe {
             if is_keyup {
                 ks.KeyUp(wparam, lparam)

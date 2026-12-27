@@ -91,11 +91,17 @@ pub(super) struct Factories {
     module: usize,
 }
 
+pub(super) fn is_x64_wine() -> bool {
+    cfg!(target_arch = "x86_64")
+        && unsafe {
+            GetModuleHandleW(w!("ntdll.dll"))
+                .is_ok_and(|ntdll| GetProcAddress(ntdll, s!("wine_get_version")).is_some())
+        }
+}
+
 impl Factories {
     pub(super) unsafe fn attach(clsid: GUID, manager: &ITfThreadMgr) -> Result<Self, String> {
-        let ntdll = GetModuleHandleW(w!("ntdll.dll")).map_err(|e| e.to_string())?;
-        if !cfg!(target_arch = "x86_64") || GetProcAddress(ntdll, s!("wine_get_version")).is_none()
-        {
+        if !is_x64_wine() {
             return Err("TSF Wine compatibility requires x64 Wine".into());
         }
         let name = match clsid {

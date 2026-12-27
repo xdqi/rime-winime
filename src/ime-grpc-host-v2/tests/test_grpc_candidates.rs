@@ -223,6 +223,66 @@ async fn interleaved_sessions_resume_their_own_compositions() {
 // These tests require different TIPs. Run one at a time against the named
 // service, with `-- --ignored --exact <test_name>` and a clean dictionary.
 #[tokio::test]
+#[ignore = "requires isolated Sogou 16.11 TSF with a private Wine desktop and clipboard"]
+async fn sogou_multiline_commit_follows_the_confirming_session() {
+    let mut client = Client::connect().await;
+    let a = client.open().await;
+    let b = client.open().await;
+    // The system phrase dictionary loads asynchronously. The original menu
+    // does not refresh, so never press 2 until we know what it would select.
+    let label = "16.11.0.6387…";
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            for byte in b"banben" {
+                client.key(&a, (*byte).into()).await;
+                client.key(&b, (*byte).into()).await;
+            }
+            let ready = |menu: MenuProto| {
+                menu.candidates
+                    .get(1)
+                    .is_some_and(|item| item.text == label)
+            };
+            if ready(client.menu(&a).await) && ready(client.menu(&b).await) {
+                break;
+            }
+            for id in [&a, &b] {
+                client.key(id, key::Escape).await;
+                assert!(client.commit(id).await.is_empty());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("both sessions must offer the version phrase within five seconds");
+    let expected = "16.11.0.6387\r\n系统词频: 630211129\r\n编译时间: Nov 19 2026 23:29:22";
+    let b_before = client.context(&b).await;
+    assert_eq!(client.menu(&a).await.candidates[1].text, label);
+    client.key(&a, key::_2).await;
+    assert_eq!(client.commit(&a).await, expected);
+    assert!(client.commit(&a).await.is_empty());
+    assert!(client.commit(&b).await.is_empty());
+    assert_eq!(client.context(&b).await, b_before);
+    assert_eq!(client.menu(&b).await.candidates[1].text, label);
+    assert!(client.select(&b, 1).await);
+    assert_eq!(client.commit(&b).await, expected);
+    assert!(client.commit(&b).await.is_empty());
+    assert!(client.commit(&a).await.is_empty());
+    client.close(&b).await;
+
+    client.type_word(&a, "banben").await;
+    assert_eq!(client.menu(&a).await.candidates[1].text, label);
+    assert!(client.select(&a, 1).await);
+    assert_eq!(client.commit(&a).await, expected);
+    client.type_word(&a, "ni").await;
+    client.key(&a, key::Escape).await;
+    assert!(client.commit(&a).await.is_empty());
+    client.type_word(&a, "nihao").await;
+    client.key(&a, key::space).await;
+    assert_eq!(client.commit(&a).await, "你好");
+    client.close(&a).await;
+}
+
+#[tokio::test]
 #[ignore = "requires a fresh WeType 3.0.5 TSF host"]
 async fn wetype_mouse_confirmation_clears_the_native_engine() {
     let mut client = Client::connect().await;

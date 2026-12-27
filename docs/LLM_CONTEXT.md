@@ -216,7 +216,7 @@ class GrpcImeClientV2 {
 |---|---|---|---|
 | ime-grpc-host-v2 (Linux, Rime backend) | `x86_64-unknown-linux-gnu` | `cargo build --release` | `ime-grpc-host-v2` |
 | ime-grpc-host-v2 (Windows 32-bit, for QQPinyin / Sogou 10.5b) | `i686-pc-windows-gnu` | `cargo build --release --target i686-pc-windows-gnu` | `ime-grpc-host-v2.exe` (32-bit) |
-| ime-grpc-host-v2 (Windows 64-bit, for Sogou 16.3) | `x86_64-pc-windows-gnu` | `cargo build --release --target x86_64-pc-windows-gnu` | `ime-grpc-host-v2.exe` (64-bit) |
+| ime-grpc-host-v2 (Windows 64-bit, for Sogou 16.3 IMM or 16.11 TSF) | `x86_64-pc-windows-gnu` | `cargo build --release --target x86_64-pc-windows-gnu` | `ime-grpc-host-v2.exe` (64-bit) |
 | rime-remote (Weasel, Windows) | x64-windows-static | `$env:RIME_PLUGINS="rime-remote"; build.bat release` | Linked into `rime.dll` |
 | rime-remote (Squirrel, macOS) | macOS x86_64/arm64 | Built via librime Makefile with gRPC (homebrew) | `librime-remote.dylib` |
 | rime-remote (standalone, Linux) | Linux x86_64 | `cmake -B build && cmake --build build` | `librime-remote.so` |
@@ -226,7 +226,11 @@ class GrpcImeClientV2 {
 
 **Architecture note:** The host binary architecture must match the IME DLL bitness:
 - **32-bit** (`i686-pc-windows-gnu`) — for QQPinyin 6.6 and Sogou 10.5b (XP edition). Uses Wine32 prefix.
-- **64-bit** (`x86_64-pc-windows-gnu`) — for Sogou 16.3 (PE32+ x64, `SogouPY.ime`). Uses Wine64 prefix. Note: WeType was considered but not usable — it is pure TSF/TIP with no IMM API.
+- **64-bit** (`x86_64-pc-windows-gnu`) — Sogou 16.3 via IMM or [Sogou 16.11 via TSF](TSF_SOGOU_1611.md). WeType and Google Japanese Input use the separate [TSF compatibility path](TSF_WINE_COMPAT.md).
+
+On a dedicated [headless x64 Wine TSF service](TSF_SOGOU_1611.md#multiline-input) (no `DISPLAY` or `WAYLAND_DISPLAY`), the message-only EDIT fallback can receive paste-style commits without showing a window. A top-level desktop EDIT requires explicit `--show-window` for this capture path. Isolate the Wine desktop and clipboard independently of environment checks. The host does not wait for Sogou's delayed phrase dictionary.
+
+During composition the active session restores Win32 focus and refuses the key if editor preparation fails. TextStore text takes priority over EDIT input. A queued STA call retains the desktop permit through dispatch and sampling even if its RPC waiter is cancelled. Opening a new document and destroying a session also require the permit. While it is held, idle STAs service synchronous window messages but defer queued timers, including clipboard restoration.
 
 Both targets run under Wine on Linux/macOS, or natively on Windows (inside Weasel).
 

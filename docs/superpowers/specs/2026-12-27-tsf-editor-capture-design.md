@@ -1,0 +1,41 @@
+# TSF editor capture independent of window visibility
+
+## Goal and constraints
+
+Commit text that a TIP actually pastes into the current session's EDIT, even on a dedicated headless Wine service. Sogou 16.11 can finish with an empty TextStore and send Shift+Insert to the Win32 focus instead. The TSF document manager alone does not route those keys. Each session owns a separate STA and EDIT, but the desktop has a single foreground target.
+
+Keep ordinary TextStore commits authoritative, preserve CRLF, and do not change IMM, Wine, the RPC contract or Rime. No clipboard reads, injected shortcuts, private TIP messages, guessed commits or candidate-specific production logic. Use an isolated Wine prefix, desktop and clipboard; a process cannot infer exclusive access to them.
+
+## Decision
+
+- Automatically use the message-only EDIT fallback on x64 Wine when the Windows process sees neither `DISPLAY` nor `WAYLAND_DISPLAY` set to a nonempty value. Do not call `ShowWindow` or `SetForegroundWindow` in this path. Never automatically focus a hidden top-level window. Preserve explicit `--show-window` on private desktops.
+- These checks are safeguards, not desktop isolation. Wine Staging 12.0-rc3 filtered a test `WAYLAND_DISPLAY` from the Windows environment: an unreachable Wayland display still allowed the message-only fallback to take focus. The service must have its own prefix, desktop and clipboard.
+- On the owning STA, before a tested key-down in an active composition, reacquire Win32 focus if needed and clear the scratch EDIT. Verify focus and foreground ownership before sampling. Only accept text from a handled key after composition ends. Never pick up late text on idle, key-up or a later RPC. Candidate selection via navigation and space uses the same key dispatch.
+- When editor capture is required, reject the key before `KeyDown` if the target cannot be focused or cleared. Keep the composition available. Serialize queued STA calls until the job itself completes, even if the RPC waiter is cancelled. Creating a new document and destroying a session also pump messages, so those RPCs use the same exclusion. This does not recall an already dispatched key or isolate other processes sharing the desktop.
+- Idle message pumps use the same exclusion with a nonblocking attempt. A previously scheduled TIP timer can restore the clipboard while the current editor is processing Shift+Insert. Leave queued timers pending if another job owns the desktop, but service synchronous sends using `PM_QS_SENDMESSAGE`. Suppressing all messages stalled the first key on a private graphical desktop. Blocking on the permit would also deadlock an STA if its queued job already holds that permit.
+- Do not wait for the delayed system phrase dictionary at startup or per session. In a dedicated regression only, bound preparation of both sessions by one timeout and cancel and retype until both offer the version label. Waiting on a stale menu does not refresh it.
+
+## Alternatives and acceptance
+
+Showing all windows changes desktop behavior and only fixes the last opened session. Reading the clipboard directly risks unrelated data. A fixed startup sleep penalizes ordinary input without proving readiness.
+
+Check two interleaved compositions, digit and selection RPC, exactly-once delivery, cancellation, closing the focused peer, ordinary input and the existing candidate regressions with real Sogou 16.11. Check the explicit private-desktop path and default no-focus behavior on a graphical desktop. Verify the Linux GTK / Fcitx5 / Rime path separately. Native Windows, other Wine releases and asynchronous pastes outside the current key's message pump remain unverified.
+
+## Local validation and intermediate failures
+
+Baseline `b976c9d`, Linux x86_64, Rust 1.94.1 MinGW x64 release build, stock Wine Staging 12.0-rc3, Sogou 16.11.0.6387 (81-file runtime), private prefix overlays and loopback only. The new regression saw an empty commit on the baseline and exact three-line output on the updated host, both headless and with an explicitly visible EDIT on Xvfb. The four shared candidate tests passed. GTK 3.24.49 / Fcitx5 5.1.12 / fcitx5-rime 5.1.10 / librime 1.13.1 with rime-remote retained both CRLFs between ordinary commits.
+
+In a separate rapid interleaving probe, the first headless run delivered 15/16 instead of the baseline's 0/16. One selection ended the composition without an EDIT result. Two further runs of 16 and five of 64, including two timed around clipboard restoration, did not reproduce it. There was no observed duplicate or peer RPC commit. That first miss was not traced; neither a fixed delay nor a second confirmation is justified.
+
+Review follow-up: dropping the RPC waiter and disabling a session's EDIT both failed targeted tests before the guards were added. The cancellation test uses two controlled worker queues; the focus test uses real Sogou in Wine. With job serialization alone, a timed test still missed one of 64 commits. A trace showed the peer's clipboard restore `WM_TIMER` between `SendInput` and EDIT's `GetClipboardData`, which failed with `ERROR_CLIPBOARD_NOT_OPEN` while foreground ownership remained correct. This motivated excluding idle dispatch during active jobs. It does not prove the cause of the earlier untraced miss.
+
+## Acceptance run, 2026-12-28
+
+The final local x64 release was rebuilt with the existing Cargo target cache (`--frozen --release --target x86_64-pc-windows-gnu`, SHA-256 `0da1b2496bb62cb50dcb9a2b64e36582a273e74cede28c130f85da4490e7675d`). The following results are for this revision only, not a sum across earlier attempts.
+
+- With the version label in place, `banben2` and selection RPC index 1 produced `16.11.0.6387\r\n系统词频: 630211129\r\n编译时间: Nov 19 2026 23:29:22` exactly once. The build-specific regression passed both headless and on a private Xvfb display with `--show-window`, including confirmation after closing the peer. The four shared regressions and `tsf_probe --strict` passed. In GTK, `nihao banben2shijie ` put the three lines between `你好` and `世界` without changing either CRLF.
+- The two-session probe checked the label, acceptance, 73 UTF-8 bytes, two newlines, immediate and repeated commit reads, the peer's state and a late read. There were 192/192 rapid confirmations, 128/128 targeting the 500 ms restoration boundary, 16/16 with display and visibility variables unset, and 16/16 with a visible editor on Xvfb. Half used digit 2, half selection RPC. No wrong-session commit, duplicate or lost composition was observed. The boundary trace still showed 64 restore callbacks and 64 EDIT reads of 57 UTF-16 units, with no `ERROR_CLIPBOARD_NOT_OPEN`.
+- A graphical desktop with the default hidden top-level EDIT showed no host `SetFocus` or `SetForegroundWindow` calls: `nihao ` worked and the version paste was not captured, as intended. The headless trace showed `SetFocus` without `SetForegroundWindow` and captured the paste.
+- Eight Windows library tests passed under Wine. Two isolated Sogou tests passed separately: disabling the target editor preserved the composition; holding the desktop permit blocked document creation and destruction until release. Both lifecycle operations completed prematurely before the guard. These are controlled scheduling checks, not a network-disconnect test.
+- Outside the Sogou scope, Google Japanese Input 3.35 passed its headless conversion test. WeType 3.0.5.10 passed its selection test on a private Xvfb display on both builds. Headless WeType remains unreliable: the new host had two broken pipes, a missing menu and a refused key, but passed with DLL tracing. The baseline also showed page faults and startup failures as well as passes. These runs do not establish the cause or rule out a regression. Both non-Sogou engines exceeded the eight-second `wineserver -w` shutdown check; their isolated namespaces were discarded.
+- `i686-pc-windows-gnu` was compile-checked only. All changed Rust files passed formatting; the crate-wide check still reports four unchanged IMM files. Linux probe and regression Clippy passed with two existing warnings. The default x64 Windows Clippy result matched the baseline by message and file (81 errors, 25 warnings); allowing `clippy::not_unsafe_ptr_arg_deref` on the command line only left the warnings.

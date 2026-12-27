@@ -27,7 +27,23 @@ wine /app/ime-grpc-host-v2.exe --ime-type tsf \
 /app/tsf_probe --strict 'nihao ' nihao2 'ni<!' 'nihao shijie '
 ```
 
-多行用例另加 `--show-window` 启动服务端，然后执行 `/app/tsf_probe --strict`。**仅在专用虚拟桌面和独立剪贴板上使用此选项**，它会聚焦真实的多行 EDIT。不要和日常桌面共享焦点。
+### Multiline input
+
+Use a dedicated Wine prefix, desktop and clipboard. With x64 Wine Staging 12.0-rc3, leave `DISPLAY` and `WAYLAND_DISPLAY` unset or empty on the **server**. When creating a desktop EDIT fails, the host can use the message-only EDIT without `--show-window`. A hidden top-level window on a graphical desktop does not automatically take focus. On a private virtual display only, use `--show-window` to opt into a visible editor. Wine can filter Unix variables such as `WAYLAND_DISPLAY` from its Windows environment; do not rely on them to enforce isolation. Never share the service desktop or clipboard with a daily session.
+
+Run `/app/tsf_probe --strict` for the full sequence. For a cold start or two interleaved sessions, run the build-specific regression against a fresh isolated 16.11.0.6387 host:
+
+```sh
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- \
+  --ignored --exact sogou_multiline_commit_follows_the_confirming_session
+```
+
+The system phrase dictionary loads asynchronously. An early `banben` menu may have a different second item and will not necessarily refresh. Only the regression cancels and retypes, allowing five seconds for both menus to offer the version label. The server neither sleeps for the dictionary nor sends warm-up keys.
+
+Run the following Windows library tests individually under Wine in the same kind of isolated headless prefix, with no running service:
+
+- `--ignored --exact win_tsf::worker::tests::unavailable_editor_preserves_composition` temporarily disables one session's EDIT and checks that the key is refused without ending the composition, then re-enables the EDIT and confirms normally.
+- `--ignored --exact win_tsf::worker::tests::document_pumps_wait_for_the_active_job` holds the desktop permit to simulate a job whose RPC was cancelled and checks that neither opening nor destroying another document can bypass it.
 
 ## 宿主补齐的行为
 
@@ -56,7 +72,7 @@ GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_can
 
 - `--strict` 检查按键是否被处理、每步拼音和非空候选、选中项与上屏是否匹配、退格和取消，以及再次读取是否为空。`--commits` 仅检查上屏路径。整页标签都统一附带单个 ASCII 展示空格时，RPC 菜单去掉这一个空格。版本号标签仍有省略号。提交内容不做此处理。
 - 实测 `nihao ` → `你好`，`nihao2` → 当时的第二项 `👋`，`ni<!` → `ni` 退回 `n` 再清空且不上屏。同一会话 `nihao shijie ` 先后提交 `你好` 和 `世界`。候选顺序可能因词库发生变化。
-- `banben2` 的候选标签是缩略版本号，组合结束时 TextStore 为空。输入法向前台编辑器发 Shift+Insert，显式启用窗口后，宿主读取 EDIT 在该次确认期间实际接收到的三行文本。未直接读取剪贴板、注入粘贴键或合成结果。隐藏窗口不能保证这个用例。
+- `banben2` displays an abbreviated version label but leaves an empty TextStore on confirmation. The TIP sends Shift+Insert. TSF document focus alone cannot route it: the host restores Win32 focus to the confirming session's EDIT and checks focus before and after dispatch. Only text actually inserted during that key can supplement an empty TextStore. The host does not read the clipboard, inject paste keys or synthesize the result.
 - GTK3 → Fcitx 5.1.12 → fcitx5-rime 5.1.10 → librime 1.13.1 → rime-remote 实测：鼠标点击 `nihao` 第二项后可接着输入 `shijie `，得到当次第二项加“世界”；`ni` 第二页点第三项得到“逆”，`v123` 点 `b` 得到“壹佰贰拾叁”。还验证了键盘退格、取消、数字选词、中文标点和 V 模式计算。
 - **gRPC 会话隔离不等于 GTK 切窗续写。** 本机 Fcitx5-Rime 默认 `InputState=All` 复用一个会话。沙箱内将 `conf/rime.conf` 设为 `InputState=No` 后，两窗口各有独立会话，但失焦仍会清空 Rime 组合并向后端发送 Escape。`PreeditMode=Composing text` 时 GTK 会留下原始拼音，`PreeditMode=Do not show` 可避免这一点，但都不会自动恢复组合。不要忽略客户端发出的清空请求来模拟恢复。
 - 旧 `test_grpc_punctuation` 只对首个“你好”作断言。直连时仅按下 Shift 不会提交 `ssh`，残留组合会影响后续 `1..`，修改前后均可复现。不能把该测试的退出码当成所有标点场景通过。

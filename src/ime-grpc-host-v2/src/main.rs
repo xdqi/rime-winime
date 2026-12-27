@@ -52,7 +52,7 @@ struct Args {
     #[arg(long, env = "GRPC_TSF_WINE_COMPAT", default_value_t = false)]
     tsf_wine_compat: bool,
 
-    /// Show the host window. TSF focuses a multiline editor; use a private desktop.
+    /// Show the host window on a private desktop. Headless Wine TSF can capture pastes without it.
     #[arg(long, env = "GRPC_SHOW_WINDOW", default_value_t = false)]
     show_window: bool,
 

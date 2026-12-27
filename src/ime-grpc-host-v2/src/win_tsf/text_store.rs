@@ -18,14 +18,14 @@ use windows::Win32::UI::TextServices::{
     TS_ST_CORRECTION, TS_ST_NONE, TS_TEXTCHANGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    SetForegroundWindow, SetWindowTextW, ShowWindow, ES_AUTOVSCROLL, ES_MULTILINE, HWND_MESSAGE,
-    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    CreateWindowExW, DestroyWindow, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, SetForegroundWindow, SetWindowTextW, ShowWindow, ES_AUTOVSCROLL, ES_MULTILINE,
+    HWND_MESSAGE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
 use super::diag::tsf_step;
 
-fn create_host_window() -> HWND {
+fn create_host_window() -> (HWND, bool) {
     unsafe {
         let hinstance: HINSTANCE = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
             .unwrap_or_default()
@@ -47,7 +47,7 @@ fn create_host_window() -> HWND {
         .unwrap_or_default();
         if !hwnd.is_invalid() {
             tsf_step(format!("[tsf-text] create_host_window hwnd={:?}", hwnd));
-            return hwnd;
+            return (hwnd, false);
         }
         tsf_step(format!(
             "[tsf-text] create_host_window failed gle={:?}, falling back to HWND_MESSAGE",
@@ -69,7 +69,7 @@ fn create_host_window() -> HWND {
         )
         .unwrap_or_default();
         tsf_step(format!("[tsf-text] create_host_window hwnd={:?}", hwnd));
-        hwnd
+        (hwnd, true)
     }
 }
 
@@ -83,10 +83,12 @@ pub struct TextStoreInner {
     sink_mask: Mutex<u32>,
     requested_attrs: Mutex<VecDeque<(GUID, bool)>>,
     hwnd: HWND,
+    message_only: bool,
 }
 
 impl Default for TextStoreInner {
     fn default() -> Self {
+        let (hwnd, message_only) = create_host_window();
         Self {
             buf: Mutex::new(Vec::new()),
             sel_start: Mutex::new(0),
@@ -95,7 +97,8 @@ impl Default for TextStoreInner {
             sink: Mutex::new(None),
             sink_mask: Mutex::new(0),
             requested_attrs: Mutex::new(VecDeque::new()),
-            hwnd: create_host_window(),
+            hwnd,
+            message_only,
         }
     }
 }
@@ -126,6 +129,17 @@ impl TextStoreInner {
         Some(text)
     }
 
+    // A hidden top-level EDIT may be on a shared desktop. Only the message-only
+    // fallback in a headless Wine service is eligible for automatic focus.
+    pub(super) fn is_headless_editor(&self) -> bool {
+        self.message_only
+            && !self.hwnd.is_invalid()
+            && super::wine_compat::is_x64_wine()
+            && ["DISPLAY", "WAYLAND_DISPLAY"]
+                .iter()
+                .all(|name| std::env::var_os(name).is_none_or(|value| value.is_empty()))
+    }
+
     pub(super) fn show_and_focus(&self) {
         if !self.hwnd.is_invalid() {
             unsafe {
@@ -136,10 +150,24 @@ impl TextStoreInner {
         }
     }
 
+    pub(super) fn is_composing(&self) -> bool {
+        *self.composition_active.lock().unwrap()
+    }
+
     pub(super) fn begin_editor_input(&self) -> bool {
-        !self.hwnd.is_invalid()
-            && *self.composition_active.lock().unwrap()
-            && unsafe { GetFocus() == self.hwnd && SetWindowTextW(self.hwnd, w!("")).is_ok() }
+        if self.hwnd.is_invalid() {
+            return false;
+        }
+        // TSF document focus is per STA; a paste shortcut goes to the Win32
+        // foreground queue. Another session may have been active on the last key.
+        unsafe {
+            if GetFocus() != self.hwnd || GetForegroundWindow() != self.hwnd {
+                let _ = SetFocus(self.hwnd);
+            }
+            GetFocus() == self.hwnd
+                && GetForegroundWindow() == self.hwnd
+                && SetWindowTextW(self.hwnd, w!("")).is_ok()
+        }
     }
 
     /// Only trust actual text inserted into our focused EDIT during a completed
@@ -149,7 +177,7 @@ impl TextStoreInner {
             return None;
         }
         unsafe {
-            if GetFocus() != self.hwnd {
+            if GetFocus() != self.hwnd || GetForegroundWindow() != self.hwnd {
                 return None;
             }
             let n = GetWindowTextLengthW(self.hwnd);

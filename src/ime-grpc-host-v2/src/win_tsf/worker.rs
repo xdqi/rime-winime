@@ -15,6 +15,9 @@ use crate::proto::rime_service_v2::{KeyEvent, RimeContextProto};
 const MAX_SESSIONS: usize = 32;
 type Job = Box<dyn FnOnce(&mut TsfSession) + Send>;
 
+// Win32 foreground input and the clipboard are shared by all session STAs.
+static DESKTOP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Worker {
     sender: Option<mpsc::Sender<Job>>,
     thread: Option<JoinHandle<()>>,
@@ -43,7 +46,7 @@ impl Worker {
                 loop {
                     match jobs.recv_timeout(Duration::from_millis(20)) {
                         Ok(job) => job(&mut session),
-                        Err(RecvTimeoutError::Timeout) => session.sta.pump_thread_messages("idle"),
+                        Err(RecvTimeoutError::Timeout) => Self::pump_idle(&session.sta),
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
@@ -59,14 +62,35 @@ impl Worker {
         Ok(worker)
     }
 
+    fn pump_idle(sta: &Apartment) {
+        use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_QS_SENDMESSAGE};
+
+        // A TIP timer may restore the clipboard during another session's paste.
+        // Never block the STA on a permit that its own queued job can hold.
+        if let Ok(_permit) = DESKTOP.try_lock() {
+            sta.pump_thread_messages("idle");
+        } else {
+            // A peer can be waiting on a synchronous window message. Service
+            // sends without dequeuing timers.
+            unsafe {
+                let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_QS_SENDMESSAGE);
+            }
+        }
+    }
+
     async fn call<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut TsfSession) -> T + Send + 'static,
     ) -> Option<T> {
+        // The RPC mutex is released if its waiter is cancelled. The queued
+        // STA job can still move focus, so it must own the desktop until the
+        // TIP and the post-key message pump have both finished.
+        let permit = DESKTOP.lock().await;
         let (reply, result) = oneshot::channel();
         self.sender
             .as_ref()?
             .send(Box::new(move |session| {
+                let _permit = permit;
                 let _ = reply.send(f(session));
             }))
             .ok()?;
@@ -138,15 +162,19 @@ impl RimeBackend for TsfRimeAdapter {
         let id = self.next_id.checked_add(1)?;
         let worker = match self.first.take() {
             Some(first) => first,
-            None => Worker::start(self.info.clone(), self.ui_less, self.wine_compat)
-                .map_err(|e| tracing::error!("TSF session: {e}"))
-                .ok()?,
+            None => {
+                // Opening the document pumps messages outside Worker::call.
+                let _permit = DESKTOP.lock().await;
+                Worker::start(self.info.clone(), self.ui_less, self.wine_compat)
+                    .map_err(|e| tracing::error!("TSF session: {e}"))
+                    .ok()?
+            }
         };
         if self.show_window {
             worker
                 .call(|session| {
-                    session.show_window = true;
                     session.text.show_and_focus();
+                    session.capture_editor = true;
                 })
                 .await?;
         }
@@ -157,6 +185,8 @@ impl RimeBackend for TsfRimeAdapter {
     }
 
     async fn destroy_session(&mut self, id: usize) {
+        // Dropping the worker joins its STA after a final message pump.
+        let _permit = DESKTOP.lock().await;
         self.sessions.remove(&id);
     }
 
@@ -203,5 +233,121 @@ impl RimeBackend for TsfRimeAdapter {
             .call(move |s| s.select_candidate(index))
             .await
             .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_waiter_does_not_release_the_desktop_before_its_job() {
+        // Hold A's job in the queue, then cancel the RPC that submitted it.
+        let (tx_a, rx_a) = mpsc::channel();
+        let (tx_b, rx_b) = mpsc::channel();
+        let a = Worker {
+            sender: Some(tx_a),
+            thread: None,
+        };
+        let b = Worker {
+            sender: Some(tx_b),
+            thread: None,
+        };
+        tokio::select! {
+            biased;
+            _ = a.call(|_| ()) => panic!("job completed without an STA"),
+            _ = std::future::ready(()) => {}
+        }
+        let job = rx_a.try_recv().unwrap();
+        assert!(DESKTOP.try_lock().is_err(), "idle pump must defer");
+        let mut next = Box::pin(b.call(|_| ()));
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("job completed without an STA"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(matches!(rx_b.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(job);
+        tokio::select! {
+            biased;
+            _ = &mut next => panic!("job completed without an STA"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(rx_b.try_recv().unwrap());
+        assert_eq!(next.await, None);
+    }
+
+    fn sogou() -> TsfRimeAdapter {
+        unsafe {
+            TsfRimeAdapter::from_options_with_ui_mode(
+                Some("{E7EA138E-69F8-11D7-A6EA-00065B844310}"),
+                None,
+                Some(r"C:\windows\system32\SogouTSF.ime"),
+                true,
+            )
+        }
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Sogou 16.11 in an isolated headless x64 Wine prefix"]
+    async fn document_pumps_wait_for_the_active_job() {
+        let mut adapter = sogou();
+        let id = adapter.open_session().await.unwrap();
+        // Simulate a job that outlived its RPC. Both opening a new document
+        // and dropping the existing one pump queued messages on their STA.
+        let permit = DESKTOP.lock().await;
+        let opened = tokio::select! {
+            biased;
+            _ = adapter.open_session() => true,
+            _ = std::future::ready(()) => false,
+        };
+        let closed = tokio::select! {
+            biased;
+            _ = adapter.destroy_session(id) => true,
+            _ = std::future::ready(()) => false,
+        };
+        drop(permit);
+        assert!(!opened && !closed, "opened={opened}, closed={closed}");
+        adapter.destroy_session(id).await;
+        assert!(adapter.open_session().await.is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Sogou 16.11 in an isolated headless x64 Wine prefix"]
+    async fn unavailable_editor_preserves_composition() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+        use xkeysym::key;
+        let mut adapter = sogou();
+        let a = adapter.open_session().await.unwrap();
+        let b = adapter.open_session().await.unwrap();
+        let down = |keycode| KeyEvent {
+            keycode,
+            modifier: 0,
+        };
+        for id in [a, b] {
+            for k in [key::n, key::i] {
+                assert!(adapter.process_key(id, &down(k)).await);
+            }
+        }
+        let before = adapter.get_context(a).await;
+        let enable = |session: &mut TsfSession, enabled| unsafe {
+            assert!(session.capture_editor);
+            let _ = EnableWindow(session.text.hwnd(), enabled);
+        };
+        adapter.sessions[&a]
+            .call(move |s| enable(s, false))
+            .await
+            .unwrap();
+        assert!(!adapter.process_key(a, &down(key::space)).await);
+        assert_eq!(adapter.get_context(a).await, before);
+        assert!(adapter.get_commit(a).await.is_none());
+        assert!(adapter.get_commit(b).await.is_none());
+        adapter.sessions[&a]
+            .call(move |s| enable(s, true))
+            .await
+            .unwrap();
+        assert!(adapter.process_key(a, &down(key::space)).await);
+        assert_eq!(adapter.get_commit(a).await.as_deref(), Some("你"));
     }
 }

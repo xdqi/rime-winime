@@ -201,7 +201,7 @@ wine /path/to/ime-grpc-host-v2.exe \
 |---|---|---|---|
 | `--bind` | `GRPC_BIND_ADDR` | `127.0.0.1:50051` | gRPC listen address |
 | `--ime-path` | `GRPC_IME_PATH` | `C:\Windows\system32\SogouPY.ime` | Path to `.ime` DLL (Wine path) |
-| `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Show hidden message window (debug) |
+| `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Show the host window on a private desktop. [Headless x64 Wine TSF](TSF_SOGOU_1611.md#multiline-input) can receive pastes without this flag. |
 | `--session-timeout-sec` | `GRPC_SESSION_TIMEOUT_SEC` | `600` | Auto-destroy idle sessions (seconds) |
 | `--disable-punct-fallback` | `GRPC_DISABLE_PUNCT_FALLBACK` | `false` | Skip punctuation fallback table |
 
