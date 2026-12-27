@@ -1,6 +1,13 @@
+# Local environments, scratch space and linked worktrees
 .cache
 .venv
 .wine*
+/.tmp/
+/.worktrees/
+__pycache__/
+*.pyc
+
+# External sources and local runtime trees
 app
 arif
 librime
@@ -11,11 +18,27 @@ syswow64
 weasel
 winabc
 wine
+
+# Rust, CMake and out-of-tree Wine builds
 src/**/target/
 src/**/build/
+/.cargo-target-*/
+/.cargo-targets/
+/.target-tsf-*/
+/wine-build-*/
+/wine-install-*/
+
+# Compiled binaries and libraries
 *.exe
 *.dll
 *.so
 *.ime
 *.o
 *.a
+
+# Local IME installers, runtime logs, crash dumps and test captures
+/*.msi
+**/Tencent/WeType/
+/*-ProcmonLogfile.CSV
+/screenshot_*.xwd
+/screenshot_*.png
