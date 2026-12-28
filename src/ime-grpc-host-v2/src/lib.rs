@@ -18,6 +18,9 @@ pub mod win_keymap;
 pub mod win_model;
 
 #[cfg(windows)]
+mod win_rpc;
+
+#[cfg(windows)]
 pub mod win_backend;
 
 pub mod server;

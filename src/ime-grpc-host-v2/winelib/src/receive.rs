@@ -64,9 +64,9 @@ unsafe fn copy(view: &abi::Snapshot, op: u32) -> Result<Owned, i32> {
     Ok(Owned::Context(context))
 }
 
-pub struct Receiver {
+pub struct Receiver<'a> {
     pub op: u32,
-    pub accept: bool,
+    pub accept: &'a dyn Fn() -> bool,
     pub value: Option<Owned>,
 }
 
@@ -88,7 +88,7 @@ pub unsafe fn observe(cookie: *mut c_void, result: *const abi::Snapshot) -> i32 
             return 0;
         };
         receiver.value = Some(owned);
-        receiver.accept as i32
+        (receiver.accept)() as i32
     });
     outcome.unwrap_or_else(|payload| {
         std::mem::forget(payload);
@@ -105,7 +105,7 @@ mod tests {
     fn receive(view: &abi::Snapshot, op: u32) -> Option<Owned> {
         let mut slot = Receiver {
             op,
-            accept: true,
+            accept: &|| true,
             value: None,
         };
         let accepted = unsafe { observe(ptr::from_mut(&mut slot).cast(), view) };

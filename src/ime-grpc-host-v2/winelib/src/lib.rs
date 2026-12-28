@@ -1,12 +1,26 @@
-//! Opt-in Winelib companion probe. This is not a gRPC listener.
+//! Opt-in Winelib entry point. Only --serve starts a Linux RPC reactor.
+#[cfg(not(test))]
+mod host;
+mod proto {
+    pub mod rime_service_v2 {
+        tonic::include_proto!("rime.service.v2");
+    }
+}
 #[cfg(not(test))]
 mod loader;
 #[cfg(not(test))]
 mod probe;
+mod queue;
+#[cfg(not(test))]
+mod reactor;
 mod receive;
-#[cfg_attr(test, allow(dead_code))]
+mod service;
+#[cfg(test)]
+mod tests;
 #[path = "../../src/win_model.rs"]
 mod win_model;
+#[path = "../../src/win_rpc.rs"]
+mod win_rpc;
 #[cfg(not(test))]
 #[allow(
     non_snake_case,
@@ -19,23 +33,39 @@ mod sys {
 }
 
 #[cfg(not(test))]
-use std::ffi::{c_char, CStr};
+fn arguments() -> Result<Vec<String>, String> {
+    // Wine's narrow CRT argv uses the active Windows code page, not UTF-8.
+    let mut count = 0;
+    let argv = unsafe { sys::CommandLineToArgvW(sys::GetCommandLineW(), &mut count) };
+    if argv.is_null() {
+        return Err(format!("CommandLineToArgvW failed: {}", unsafe {
+            sys::GetLastError()
+        }));
+    }
+    let result = (1..count)
+        .map(|i| unsafe {
+            let text = *argv.add(i as usize);
+            let units = std::slice::from_raw_parts(text, sys::lstrlenW(text) as usize);
+            String::from_utf16(units).map_err(|e| e.to_string())
+        })
+        .collect();
+    unsafe {
+        sys::LocalFree(argv.cast());
+    }
+    result
+}
 
 #[cfg(not(test))]
-/// # Safety
-/// The Wine CRT supplies argc valid, NUL-terminated strings including argv[0].
 #[no_mangle]
-pub unsafe extern "C" fn main(argc: i32, argv: *const *const c_char) -> i32 {
+pub extern "C" fn main(_: i32, _: *const *const std::ffi::c_char) -> i32 {
     match std::panic::catch_unwind(|| {
-        let mut args = Vec::new();
-        for i in 1..argc {
-            args.push(
-                unsafe { CStr::from_ptr(*argv.add(i as usize)) }
-                    .to_str()
-                    .map_err(|e| e.to_string())?,
-            );
+        let owned = arguments()?;
+        let args: Vec<_> = owned.iter().map(String::as_str).collect();
+        if args.first() == Some(&"--probe") {
+            probe::run(&args)
+        } else {
+            host::run(&args)
         }
-        probe::run(&args)
     }) {
         Ok(Ok(())) => 0,
         Ok(Err(e)) => {

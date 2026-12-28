@@ -7,7 +7,7 @@ use ime_companion_abi as abi;
 fn read(engine: &Companion, id: u64, op: u32, accept: bool) -> Owned {
     let mut receiver = Receiver {
         op,
-        accept,
+        accept: &|| accept,
         value: None,
     };
     let status = unsafe {

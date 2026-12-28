@@ -10,7 +10,8 @@ Run **one configured IME per host process**, with a dedicated writable Wine pref
 |---|---|---|
 | Windows binary, `--ime-type imm` (default) | [ImmRimeAdapter](../src/ime-grpc-host-v2/src/win_imm/mod.rs) | Window, input context (HIMC), page tracking and pending text |
 | Windows binary, `--ime-type tsf` | [TsfRimeAdapter](../src/ime-grpc-host-v2/src/win_tsf/worker.rs) | A single-threaded COM apartment (STA), text input processor (TIP), document, text store, EDIT, candidates and pending text |
-| Non-Windows binary | [NativeRimeBackend](../src/ime-grpc-host-v2/src/backend/native.rs) | A native librime session; attempts to select `luna_pinyin`. Candidate selection RPC returns false. This does not exercise Windows IMEs. |
+| Opt-in Winelib `--serve` | Linux v2 service and matching Windows companion | Same IMM or TSF owners as the EXE; no additional session registry. |
+| Non-Windows build of the default binary | [NativeRimeBackend](../src/ime-grpc-host-v2/src/backend/native.rs) | A native librime session; attempts to select `luna_pinyin`. Candidate selection RPC returns false. This does not exercise Windows IMEs. |
 
 The host binary must match the bitness of the loaded IME, not the frontend. The default listener is `127.0.0.1:50051`. The C++ client uses insecure gRPC over TCP unless built with the optional Weasel Hyper-V transport and given a `hvsock:` address. The Linux guest [VSOCK relay](../src/ime-vsock-proxy/README.md) forwards bytes to loopback TCP; its defaults use port 50056. It does not select an IME or launch Wine.
 
@@ -37,9 +38,19 @@ The processor disconnects notifiers, unregisters the state and destroys its sess
 
 The [Windows RPC adapter](../src/ime-grpc-host-v2/src/backend/windows.rs) translates between generated v2 messages and [owned Windows values](../src/ime-grpc-host-v2/src/win_model.rs). [WindowsBackend](../src/ime-grpc-host-v2/src/win_backend.rs) provides six blocking operations for an owner thread. IMM executes directly. For TSF the executable awaits the STA replies instead of blocking the reactor; a synchronous caller waits for those same jobs without a Tokio runtime. Neither path creates a second session table.
 
-### Optional in-process companion probe
+### Optional Winelib host and in-process probe
 
-The [PE crate root](../src/ime-grpc-host-v2/src/companion.rs) builds the same IMM and TSF modules without the EXE's RPC dependencies. A [Winelib entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs) loads the matching DLL and checks the [v1 ABI](../src/ime-grpc-host-v2/companion/abi/src/lib.rs) before engine startup. This opt-in fixture executable has no listener. It does not replace either host above.
+The [PE crate root](../src/ime-grpc-host-v2/src/companion.rs) builds the same IMM and TSF modules without the EXE's RPC dependencies. The [Winelib entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs) loads the matching DLL and checks the [v1 ABI](../src/ime-grpc-host-v2/companion/abi/src/lib.rs) before engine startup. `--probe` runs a fixture without a listener. `--serve` starts the following opt-in path without changing the default EXE or native Rime backend:
+
+```text
+v2 clients → Linux pthread: tonic + current-thread Tokio, validation and v2 conversion
+           → bounded FIFO → Wine entry thread → matching Rust PE → IMM or per-session TSF STA
+           ← owned reply ← synchronous borrowed callback for snapshots
+```
+
+The [Linux service](../src/ime-grpc-host-v2/winelib/src/service.rs) and EXE share [v2 model conversions](../src/ime-grpc-host-v2/src/win_rpc.rs), not a registry of session IDs. The [queue](../src/ime-grpc-host-v2/winelib/src/queue.rs) admits up to 16 waiting calls in addition to one active call, across all sessions. Admission does not wait for capacity. An abandoned queued read, key, selection or open is skipped; an admitted destroy stays ordered. A dispatched operation finishes on its owner. Open waits for a local receipt from the RPC handler. If the handler disappears before taking the ID, even after the channel send succeeds, the owner closes the unpublished session. This does not recover a lost network reply.
+
+On SIGTERM the [reactor](../src/ime-grpc-host-v2/winelib/src/reactor.rs) stops admission and closes its listener. The [owner](../src/ime-grpc-host-v2/winelib/src/host.rs) drains the FIFO, joins the reactor and stops the PE. The two-second transport cleanup limit does not interrupt native calls. A terminal PE result disconnects pending replies and exits without reentering the DLL. An idle STA failure becomes visible at the next PE call, not via an asynchronous health notification.
 
 A synchronous callback borrows strings and candidates only until it returns. The Linux receiver copies them before accepting. If a commit is rejected, its exact text stays on the IMM session or TSF worker, separate from any later native result. A new key or selection for that session is blocked until an explicit read accepts the text or the caller closes the session. This is local handoff, not an acknowledgment from a remote client. Native faults still affect the whole process.
 

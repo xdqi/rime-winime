@@ -67,9 +67,9 @@ cargo build --release
 # Output: target/release/ime-grpc-host-v2
 ```
 
-### Optional: build the Windows companion and Winelib ABI probe
+### Optional: build the Windows companion and Winelib host
 
-This developer probe is **not** an RPC host. The default EXE and Linux native backend above are unchanged. The [companion](../src/ime-grpc-host-v2/companion/Cargo.toml) and [Linux caller](../src/ime-grpc-host-v2/winelib/Cargo.toml) have separate Cargo lockfiles. Use a matching Windows GNU and Linux GNU architecture and a single Wine installation with development tools and Unix import archives. A WoW64-only build does not supply an i386 Unix runtime.
+Use `--probe` for the direct ABI fixture or `--serve` for the opt-in Linux gRPC v2 host. Both builds need `protoc` on the Linux build machine to generate the server. The default EXE and Linux native backend above are unchanged. The [companion](../src/ime-grpc-host-v2/companion/Cargo.toml) and [Linux caller](../src/ime-grpc-host-v2/winelib/Cargo.toml) have separate Cargo lockfiles. Use a matching Windows GNU and Linux GNU architecture and a single Wine installation with development tools and Unix import archives. A WoW64-only build does not supply an i386 Unix runtime.
 
 From `src/ime-grpc-host-v2`, with Rust 1.94 or newer, use a clean checkout of [winelib-rs](https://github.com/xdqi/winelib-rs) at the revision pinned by `winelib/Cargo.toml`. Build the matching CLI rather than mixing generator versions. Example for x64:
 
@@ -101,6 +101,27 @@ For offline tests use `cargo test --locked --manifest-path companion/abi/Cargo.t
 
 - `--ignored --exact win_tsf::worker::disconnected_sta_is_terminal`
 - `--ignored --exact win_tsf::worker::idle_panic_blocks_waiting_job`
+
+#### Serve gRPC v2 from Linux (opt-in)
+
+Use the same isolation as the probe. Start **one** of the following in a fresh matching prefix with private loopback and no other listener at this address:
+
+```bash
+# x86 IMM
+/app/ime_winelib.exe --serve 'Z:\app\ime_companion.dll' --bind 127.0.0.1:50051 \
+  --ime-type imm --ime-path 'C:\windows\system32\QQPinyin.ime'
+
+# x64 TSF
+/app/ime_winelib.exe --serve 'Z:\app\ime_companion.dll' --bind 127.0.0.1:50051 \
+  --ime-type tsf --tip-clsid '{E7EA138E-69F8-11D7-A6EA-00065B844310}' \
+  --tip-dll 'C:\windows\system32\SogouTSF.ime' --tsf-ui-less
+```
+
+Point a v2 client inside the same network namespace at that endpoint. The default address is `127.0.0.1:50051`; keep this plaintext service isolated. `--serve` uses the EXE's backend, TIP and display option names and environment variables, not the unused session timeout. Registered COM activation still precedes explicit TIP DLL fallback. `--help` lists the options. There is no schema routing or automatic session expiry.
+
+For ordered shutdown send Linux SIGTERM to the **actual host PID** reported by `Winelib RPC pid=...` in its PID namespace. Verify process identity first: the launcher can be a separate Wine `start.exe`, particularly on x64. Check the process exit status and private wineserver wait independently. The host does not force-stop a hung native call or kill IME helpers.
+
+The service returns `RESOURCE_EXHAUSTED` rather than waiting for space when 16 jobs are already queued. An admitted destroy is ordered even if its caller cancels. `FAILED_PRECONDITION` after rejected local delivery requires an explicit `GetCommit` or close. Do not replay a key or selection on an RPC error: cancellation cannot undo a dispatched call or recover a lost response.
 
 ### 2. Build rime-remote (C++ librime plugin)
 
