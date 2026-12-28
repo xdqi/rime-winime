@@ -1,5 +1,7 @@
 //! Run against a fresh, isolated Sogou or QQ Pinyin host, not a live service.
 //! GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --test test_grpc_candidates
+mod common;
+
 use ime_grpc_host_v2::proto::rime_service_v2::{
     rime_service_client::RimeServiceClient, DestroySessionRequest, GetCommitRequest,
     GetContextRequest, KeyEvent, MenuProto, OpenSessionRequest, ProcessKeyRequest,
@@ -12,9 +14,7 @@ struct Client(RimeServiceClient<Channel>);
 
 impl Client {
     async fn connect() -> Self {
-        let addr =
-            std::env::var("GRPC_SERVER_ADDR").unwrap_or_else(|_| "http://127.0.0.1:50051".into());
-        Self(RimeServiceClient::connect(addr).await.unwrap())
+        Self(common::connect().await)
     }
 
     async fn open(&mut self) -> String {
@@ -78,14 +78,15 @@ impl Client {
     }
 
     async fn commit(&mut self, id: &str) -> String {
-        self.0
+        let reply = self
+            .0
             .get_commit(GetCommitRequest {
                 session_id: id.into(),
             })
             .await
             .unwrap()
-            .into_inner()
-            .commit_text
+            .into_inner();
+        common::commit_text(reply).unwrap_or_default()
     }
 
     async fn select(&mut self, id: &str, index: i32) -> bool {

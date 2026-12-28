@@ -1,7 +1,10 @@
 //! Reproduce sub_1801BECD0's version detection logic:
 //! 1) kernel32.dll PE file version (GetFileVersionInfoW + VerQueryValueW)
 //! 2) RtlGetNtVersionNumbers
+//!
 //! Then sub_1801B6D70 checks: if major > 6 || (major == 6 && minor >= 2) → byte_3554 = 1
+#![cfg(windows)]
+
 use std::ffi::c_void;
 
 #[link(name = "version")]
@@ -61,6 +64,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 #[test]
+#[ignore = "diagnostic only: reports the Windows version APIs"]
 fn test_version_detection() {
     unsafe {
         println!("\n=== SogouPY version detection reproduction ===\n");
