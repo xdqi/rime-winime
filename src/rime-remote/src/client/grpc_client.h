@@ -48,7 +48,8 @@ public:
                    const std::string& schema_id = "luna_pinyin");
   void DestroySession(uintptr_t session_id);
   bool ProcessKey(uintptr_t session_id, int keycode, int mask);
-  bool ProcessKey(uintptr_t session_id, int keycode, int mask, bool* request_release);
+  bool ProcessKey(uintptr_t session_id, int keycode, int mask, bool* request_release,
+                  bool* session_expired = nullptr);
   bool GetContext(uintptr_t session_id, service::v2::RimeContextProto* out_context);
   bool GetCommit(uintptr_t session_id, std::string* out_commit);
   bool SelectCandidateOnCurrentPage(uintptr_t session_id, int index);

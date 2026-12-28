@@ -33,6 +33,7 @@ pub(super) struct Apartment {
     pub(super) thread_mgr: ITfThreadMgr,
     pub(super) client_id: u32,
     pub(super) ui_less: bool,
+    pub(super) capped: std::cell::Cell<bool>,
     loaded_tip: tip_loader::LoadedTip,
     _activation: ui_less::Activation,
     _com: CoInitGuard,
@@ -61,6 +62,7 @@ impl Apartment {
     pub(super) fn pump_thread_messages(&self, reason: &str) {
         let total = drain_messages(&self.state.activity);
         if total == MESSAGE_LIMIT {
+            self.capped.set(true);
             tsf_step(format!(
                 "[tsf] pump_thread_messages reason={reason} hit cap={total}"
             ));
@@ -172,6 +174,7 @@ impl Apartment {
             thread_mgr,
             client_id,
             ui_less,
+            capped: std::cell::Cell::new(false),
             loaded_tip,
         })
     }

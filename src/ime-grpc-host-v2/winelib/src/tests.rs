@@ -110,7 +110,7 @@ fn open_needs_receipt_even_after_the_owner_sent_the_id() {
 #[tokio::test]
 async fn validation_bypasses_saturation() {
     let (queue, _jobs) = Queue::new();
-    let service = Service(queue.clone());
+    let service = Service::new(queue.clone());
     let _waiting: Vec<_> = (0..CAPACITY)
         .map(|_| queue.submit(Command::Open).unwrap())
         .collect();
@@ -143,7 +143,7 @@ async fn validation_bypasses_saturation() {
 #[tokio::test]
 async fn invalid_sessions_keep_v2_defaults_without_id_aliases() {
     let (queue, jobs) = Queue::new();
-    let service = Service(queue.clone());
+    let service = Service::new(queue.clone());
     let worker = std::thread::spawn(move || {
         drive(jobs, |command, _| {
             assert!(matches!(
@@ -168,6 +168,7 @@ async fn invalid_sessions_keep_v2_defaults_without_id_aliases() {
         .into_inner();
     assert_eq!(key.session_id, session_id);
     assert!(!key.accepted);
+    assert!(key.session_expired);
     assert!(!key.request_release);
     let context = service
         .get_context(Request::new(GetContextRequest {
@@ -213,9 +214,12 @@ async fn invalid_sessions_keep_v2_defaults_without_id_aliases() {
 #[tokio::test]
 async fn key_reply_forwards_the_owner_release_decision() {
     let (queue, jobs) = Queue::new();
-    let service = Service(queue.clone());
+    let service = Service::new(queue.clone());
     let worker = std::thread::spawn(move || {
         drive(jobs, |cmd, _| {
+            if cmd == Command::Open {
+                return Ok(Reply::Opened(1));
+            }
             let Command::Key(1, _) = cmd else {
                 panic!("unexpected job")
             };
@@ -225,15 +229,22 @@ async fn key_reply_forwards_the_owner_release_decision() {
             })
         })
     });
+    let session_id = service
+        .open_session(Request::new(Default::default()))
+        .await
+        .unwrap()
+        .into_inner()
+        .session_id;
     let reply = service
         .process_key(Request::new(ProcessKeyRequest {
-            session_id: "01".into(),
+            session_id: session_id.clone(),
             key_event: Some(Default::default()),
         }))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(reply.session_id, "01");
+    assert_eq!(reply.session_id, session_id);
+    assert!(!reply.session_expired);
     assert!(reply.accepted && reply.request_release);
     queue.close();
     worker.join().unwrap().unwrap();

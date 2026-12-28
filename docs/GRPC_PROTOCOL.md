@@ -45,7 +45,8 @@ Creates a new IME session on the server. Must be called before any other session
 **Server behavior:**
 - The host chooses one backend at startup. `schema_id` is not used for routing.
 - IMM creates a window and input context and calls `ImeSelect`. TSF assigns a session worker with its own STA and document. The first TSF worker is prewarmed.
-- Windows adapters allocate increasing IDs, encoded as decimal strings. Treat them as opaque and valid only for the lifetime of that host.
+- Pass back the exact string. Each serving instance scopes the increasing Windows IDs to a fresh namespace. All of its listeners share the namespace; a restart invalidates it. Bare decimal IDs from older hosts are not accepted. This is restart isolation, **not** access control.
+- A foreign ID cannot read, mutate, select, consume or destroy a local session. Normally keys and selection return false, context is empty, commit is absent and destroy succeeds. Admission, validation and terminal errors still apply.
 
 ---
 
@@ -62,6 +63,9 @@ Sends a key event to the IME for processing.
 | `session_id` | `string` | Echo of the session ID. |
 | `accepted` | `bool` | `true` if the IME consumed the key; `false` if the key should be passed through. |
 | `request_release` | `bool` | Field 3. An accepted press requests one notification of its actual release. Absent means `false`. |
+| `session_expired` | `bool` | Field 4. The host rejected the token before IME key dispatch. Absent means `false`. |
+
+Trust expiry only on an OK response echoing the original ID with neither acceptance nor release requested. It is sufficient, not necessary, evidence of session loss. Never infer it from a declined key, empty context, transport failure or timeout. The plugin can open a new session and send an undispatched press once when there was no composition. With a lost composition it clears the snapshot and consumes the triggering press instead. No recovery on releases or selections. A failed replacement Open requires an explicit reopen; even a lost Open reply can leave a server allocation behind. Older hosts cannot signal expiry; older clients ignore the field. Explicitly reopen when rolling back to an older host.
 
 Track a request only after an OK response matching the session and an accepted down. Repeated downs share one pending release per session and keysym. On the actual up, retire the request **before** sending `ProcessKey` with the original press modifiers plus the release bit. A later modifier must not turn the end of a plain press into a different shortcut. Do not synthesize, retry, forward an unmatched up or send one to another session.
 

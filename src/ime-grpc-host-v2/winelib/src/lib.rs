@@ -11,10 +11,11 @@ mod loader;
 #[cfg(not(test))]
 mod probe;
 mod queue;
-#[cfg(not(test))]
 mod reactor;
 mod receive;
 mod service;
+#[path = "../../src/session_id.rs"]
+mod session_id;
 #[cfg(test)]
 mod tests;
 mod transport;

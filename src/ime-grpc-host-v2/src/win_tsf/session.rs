@@ -13,12 +13,13 @@ use super::text_store::{TextStoreAcp, TextStoreInner};
 use super::tip_policy::{self, ThreadMode};
 use super::{host_context, tsf_candidates};
 use crate::win_model::Context;
+use std::rc::Rc;
 use std::sync::Arc;
 use windows::core::Interface;
 use windows::Win32::UI::TextServices::{
     ITextStoreACP, ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfKeystrokeMgr,
     GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, TF_POPF_ALL,
 };
 
 pub(super) struct TsfSession {
@@ -32,7 +33,9 @@ pub(super) struct TsfSession {
     readiness: Option<Readiness>,
     pub(super) capture_editor: bool,
     // Drop all document interfaces before deactivating the TIP and uninitializing COM.
-    pub(super) sta: Apartment,
+    pub(super) sta: Rc<Apartment>,
+    detached: bool,
+    release_pending: bool,
 }
 
 impl TsfSession {
@@ -49,7 +52,7 @@ impl TsfSession {
 }
 
 impl Apartment {
-    pub(super) fn open_document(self) -> Option<TsfSession> {
+    pub(super) fn open_document(self: &Rc<Self>) -> Option<TsfSession> {
         tsf_step(format!(
             "[tsf] open_session: begin client_id={}",
             self.client_id
@@ -115,22 +118,43 @@ impl Apartment {
                 return None;
             }
             let (doc_mgr, ctx) = host_context::adapt(
-                doc_mgr,
+                doc_mgr.clone(),
                 ctx,
                 &store_iface,
                 self.state.tip_clsid,
                 self.state.activity.clone(),
             )
-            .map_err(|e| tracing::error!("TSF context adapter: {e}"))
+            .map_err(|e| {
+                let _ = doc_mgr.Pop(TF_POPF_ALL);
+                tracing::error!("TSF context adapter: {e}");
+            })
             .ok()?;
+            let session = TsfSession {
+                doc_mgr: doc_mgr.clone(),
+                context: ctx.clone(),
+                text_store: store_iface,
+                capture_editor: text_inner.is_headless_editor(),
+                text: text_inner,
+                pending_commit: None,
+                pages: Default::default(),
+                readiness: self.ui_less.then(Readiness::default),
+                sta: self.clone(),
+                detached: false,
+                release_pending: false,
+            };
             self.state.set_active_context(Some(ctx.clone()));
             self.state.notify_push_context(&ctx);
             tsf_step(format!(
                 "[tsf] open_session: AssociateFocus hwnd={:?}",
                 hwnd
             ));
-            if let Err(e) = self.thread_mgr.AssociateFocus(hwnd, Some(&doc_mgr)) {
-                tracing::warn!("AssociateFocus: {:?}", e);
+            // Wine retains a list entry for every associated HWND until the
+            // thread manager dies. On a recycled STA use explicit SetFocus
+            // alone, including the existing per-key TSF and EDIT focus checks.
+            if !self.state.recycled.get() && !hwnd.is_invalid() {
+                if let Err(e) = self.thread_mgr.AssociateFocus(hwnd, Some(&doc_mgr)) {
+                    tracing::warn!("AssociateFocus: {:?}", e);
+                }
             }
             tsf_step("[tsf] open_session: SetFocus");
             if let Err(e) = self.thread_mgr.SetFocus(Some(&doc_mgr)) {
@@ -178,33 +202,73 @@ impl Apartment {
             }
             self.settle_focus_async("open_session_set_focus");
 
-            Some(TsfSession {
-                doc_mgr,
-                context: ctx,
-                text_store: store_iface,
-                capture_editor: text_inner.is_headless_editor(),
-                text: text_inner,
-                pending_commit: None,
-                pages: Default::default(),
-                readiness: self.ui_less.then(Readiness::default),
-                sta: self,
-            })
+            Some(session)
         }
+    }
+}
+
+impl TsfSession {
+    // Called only while holding the desktop permit. Never reuse the document,
+    // store, window, page/readiness state or either pending delivery slot.
+    pub(super) fn detach(&mut self) -> bool {
+        self.detached = true;
+        let mut clean =
+            host_context::terminate(&self.context, self.sta.client_id).unwrap_or_else(|e| {
+                tracing::warn!("terminate composition: {e}");
+                false
+            });
+        clean &=
+            !self.text.is_composing() && !self.release_pending && !self.text.hwnd().is_invalid();
+        self.sta.state.set_active_context(None);
+        unsafe {
+            clean &= self.sta.thread_mgr.SetFocus(None).is_ok();
+            if !self.sta.state.recycled.get() && !self.text.hwnd().is_invalid() {
+                clean &= self
+                    .sta
+                    .thread_mgr
+                    .AssociateFocus(self.text.hwnd(), None)
+                    .is_ok_and(|old| old == self.doc_mgr);
+            }
+            self.sta.state.notify_pop_context(&self.context);
+            // Pop(0) cannot remove the base context. Pop all to unadvise
+            // the native text-store sink and break the ownership cycle.
+            if let Err(e) = self.doc_mgr.Pop(TF_POPF_ALL) {
+                tracing::warn!("Pop(TF_POPF_ALL): {e}");
+                clean = false;
+            }
+        }
+        self.sta.pump_thread_messages("destroy_session_clear_focus");
+        clean
+            && !self.text.is_composing()
+            && self.sta.ui_empty()
+            && !self.sta.capped.get()
+            && !self.readiness.as_ref().is_some_and(Readiness::unresolved)
+    }
+
+    pub(super) fn ready_for_reuse(&self) -> bool {
+        unsafe { self.sta.thread_mgr.GetFocus() }.as_ref().ok() == Some(&self.doc_mgr)
+            && !self.text.hwnd().is_invalid()
+            && !self.sta.capped.get()
+            && !self.text.is_composing()
+            && self.text.snapshot_utf8().is_empty()
+            && self.sta.ui_empty()
+    }
+}
+
+impl Apartment {
+    pub(super) fn ui_empty(&self) -> bool {
+        self.state
+            .ui_elements
+            .try_lock()
+            .is_ok_and(|elements| elements.is_empty())
     }
 }
 
 impl Drop for TsfSession {
     fn drop(&mut self) {
-        self.sta.state.set_active_context(None);
-        unsafe {
-            let _ = self.sta.thread_mgr.SetFocus(None);
-            if !self.text.hwnd().is_invalid() {
-                let _ = self.sta.thread_mgr.AssociateFocus(self.text.hwnd(), None);
-            }
-            self.sta.state.notify_pop_context(&self.context);
-            let _ = self.doc_mgr.Pop(0);
+        if !self.detached {
+            self.detach();
         }
-        self.sta.pump_thread_messages("destroy_session_clear_focus");
     }
 }
 
@@ -219,10 +283,7 @@ impl TsfSession {
                 preedit.is_empty()
                     && !self.text.is_composing()
                     && self.pending_commit.is_none()
-                    && state
-                        .ui_elements
-                        .try_lock()
-                        .is_ok_and(|elements| elements.is_empty())
+                    && self.sta.ui_empty()
             });
         }
     }

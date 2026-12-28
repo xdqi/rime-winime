@@ -61,6 +61,10 @@ pub(super) struct Readiness {
 }
 
 impl Readiness {
+    pub(super) fn unresolved(&self) -> bool {
+        self.held_at_end.is_some()
+    }
+
     // Only called for accepted downs. Compare with the previous *dispatch*,
     // not its final pump: revisions in either pump invalidate training too.
     pub(super) fn wait_after_down(

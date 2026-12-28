@@ -461,3 +461,31 @@ async fn japanese_second_page_click_waits_for_return() {
     japanese_return(&mut client, &id, target).await;
     client.close(&id).await;
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated Sogou 16.11 UI-less TSF host"]
+async fn reopened_session_gets_a_clean_document_not_just_an_empty_snapshot() {
+    let mut client = Client::connect().await;
+    let peer = client.open().await;
+    client.type_word(&peer, "ni").await;
+    for abandoned in ["ni", "nihao ", "banben", "ni", "shi"] {
+        let old = client.open().await;
+        client.type_word(&old, abandoned).await;
+        client.close(&old).await;
+        let id = client.open().await;
+        assert_ne!(id, old);
+        assert_eq!(client.context(&id).await, RimeContextProto::default());
+        assert!(client.commit(&id).await.is_empty());
+        client.type_word(&id, "shijie").await;
+        assert_eq!(client.menu(&id).await.candidates[0].text, "世界");
+        client.key(&id, key::space).await;
+        assert!(client.commit(&old).await.is_empty());
+        assert_eq!(client.commit(&id).await, "世界");
+        assert!(client.commit(&id).await.is_empty());
+        client.close(&id).await;
+    }
+    client.type_word(&peer, "hao ").await;
+    assert_eq!(client.commit(&peer).await, "你好");
+    assert!(client.commit(&peer).await.is_empty());
+    client.close(&peer).await;
+}

@@ -4,6 +4,7 @@
 use futures_channel::oneshot;
 use futures_intrusive::sync::Mutex;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::LazyLock;
 use std::thread::{self, JoinHandle};
@@ -14,7 +15,7 @@ use crate::win_model::{Context, KeyEvent};
 
 // Each live session owns native resources. Bound the cost of abandoned RPC sessions.
 const MAX_SESSIONS: usize = 32;
-type Job = Box<dyn FnOnce(&mut TsfSession) + Send>;
+type Job = Box<dyn FnOnce(&Rc<Apartment>, &mut Option<TsfSession>) + Send>;
 
 // Win32 foreground input and the clipboard are shared by all session STAs.
 // Fair handoff prevents an idle try_lock from overtaking a waiting STA job.
@@ -38,11 +39,12 @@ impl Worker {
                 let _guard = crate::StaGuard;
                 let result =
                     unsafe { Apartment::new(info, ui_less, wine_compat) }.and_then(|sta| {
-                        sta.open_document()
-                            .ok_or_else(|| "TSF document creation failed".into())
+                        let sta = Rc::new(sta);
+                        let document = sta.open_document().ok_or("TSF document creation failed")?;
+                        Ok((sta, Some(document)))
                     });
-                let mut session = match result {
-                    Ok(session) => session,
+                let (sta, mut session) = match result {
+                    Ok(pair) => pair,
                     Err(e) => {
                         let _ = ready.send(Err(e));
                         return;
@@ -51,8 +53,8 @@ impl Worker {
                 let _ = ready.send(Ok(()));
                 loop {
                     match jobs.recv_timeout(Duration::from_millis(20)) {
-                        Ok(job) => job(&mut session),
-                        Err(RecvTimeoutError::Timeout) => Self::pump_idle(&session.sta),
+                        Ok(job) => job(&sta, &mut session),
+                        Err(RecvTimeoutError::Timeout) => Self::pump_idle(&sta),
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
@@ -68,6 +70,58 @@ impl Worker {
             .recv()
             .map_err(|_| "TSF worker exited during startup")??;
         Ok(worker)
+    }
+
+    fn reopen(&self) -> bool {
+        self.transition(|sta, slot| {
+            sta.pump_thread_messages("before_reopen");
+            use windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
+            if slot.is_some()
+                || sta.capped.get()
+                || !sta.ui_empty()
+                || unsafe { SetKeyboardState(&[0; 256]) }.is_err()
+            {
+                return false;
+            }
+            sta.state.recycled.set(true);
+            *slot = sta.open_document();
+            slot.as_ref().is_some_and(TsfSession::ready_for_reuse)
+        })
+    }
+
+    fn retire(self) -> Option<Self> {
+        if !self.transition(|_, slot| slot.take().is_some_and(|mut s| s.detach())) {
+            return None;
+        }
+        #[cfg(ime_companion)]
+        let worker = {
+            let mut worker = self;
+            worker.delivery = None;
+            worker
+        };
+        #[cfg(not(ime_companion))]
+        let worker = self;
+        Some(worker)
+    }
+
+    // The adapter already owns DESKTOP. Complete the transition on the STA
+    // before giving up the permit, even if an EXE RPC is cancelled.
+    fn transition(
+        &self,
+        f: impl FnOnce(&Rc<Apartment>, &mut Option<TsfSession>) -> bool + Send + 'static,
+    ) -> bool {
+        let (reply, result) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move |sta, slot| {
+            let _ = reply.send(f(sta, slot));
+        });
+        if self.sender.as_ref().is_some_and(|tx| tx.send(job).is_ok()) {
+            if let Ok(ok) = result.recv() {
+                return ok;
+            }
+        }
+        #[cfg(ime_companion)]
+        crate::mark_terminal();
+        false
     }
 
     fn pump_idle(sta: &Apartment) {
@@ -113,7 +167,7 @@ impl Worker {
         let (reply, result) = oneshot::channel();
         self.sender
             .as_ref()?
-            .send(Box::new(move |session| {
+            .send(Box::new(move |_, session| {
                 let _permit = permit;
                 #[cfg(ime_companion)]
                 let _guard = crate::StaGuard;
@@ -121,7 +175,7 @@ impl Worker {
                 if crate::check_alive().is_err() {
                     return;
                 }
-                let _ = reply.send(f(session));
+                let _ = reply.send(f(session.as_mut().expect("active TSF document")));
             }))
             .map_err(|_| {
                 #[cfg(ime_companion)]
@@ -154,6 +208,7 @@ pub struct TsfRimeAdapter {
     wine_compat: bool,
     show_window: bool,
     first: Option<Worker>,
+    idle: Vec<Worker>,
     sessions: HashMap<usize, Worker>,
     next_id: usize,
 }
@@ -176,6 +231,7 @@ impl TsfRimeAdapter {
             wine_compat,
             show_window: false,
             first,
+            idle: Vec::new(),
             sessions: HashMap::new(),
             next_id: 0,
         })
@@ -202,9 +258,17 @@ impl TsfRimeAdapter {
                 let _permit = DESKTOP.lock().await;
                 #[cfg(ime_companion)]
                 crate::check_alive().ok()?;
-                Worker::start(self.info.clone(), self.ui_less, self.wine_compat)
-                    .map_err(|e| tracing::error!("TSF session: {e}"))
-                    .ok()?
+                match self.idle.pop() {
+                    Some(worker) if worker.reopen() => worker,
+                    retired => {
+                        drop(retired);
+                        #[cfg(ime_companion)]
+                        crate::check_alive().ok()?;
+                        Worker::start(self.info.clone(), self.ui_less, self.wine_compat)
+                            .map_err(|e| tracing::error!("TSF session: {e}"))
+                            .ok()?
+                    }
+                }
             }
         };
         if self.show_window {
@@ -230,13 +294,22 @@ impl TsfRimeAdapter {
     }
 
     pub(crate) async fn close_async(&mut self, id: usize) {
-        // Dropping the worker joins its STA after a final message pump.
+        // Never transfer a live document or its delivery slot to the idle pool.
         let _permit = DESKTOP.lock().await;
         #[cfg(ime_companion)]
         if crate::check_alive().is_err() {
             return;
         }
-        self.sessions.remove(&id);
+        let Some(worker) = self.sessions.remove(&id) else {
+            return;
+        };
+        if !self.show_window
+            && super::tip_policy::reusable_sta(self.info.clsid, self.ui_less, self.wine_compat)
+        {
+            if let Some(idle) = worker.retire() {
+                self.idle.push(idle);
+            }
+        }
     }
 
     pub(crate) async fn key_async(&mut self, id: usize, key: &KeyEvent) -> bool {
@@ -297,6 +370,10 @@ impl crate::Companion for TsfRimeAdapter {
         let _permit = futures_executor::block_on(DESKTOP.lock());
         crate::check_alive()?;
         self.first.take();
+        while !self.idle.is_empty() {
+            crate::check_alive()?;
+            self.idle.pop();
+        }
         while let Some(id) = self.sessions.keys().next().copied() {
             crate::check_alive()?;
             self.sessions.remove(&id);
@@ -372,6 +449,7 @@ fn idle_panic_blocks_waiting_job() {
         wine_compat: false,
         show_window: false,
         first: None,
+        idle: Vec::new(),
         sessions: HashMap::from([(1, session)]),
         next_id: 1,
     };
@@ -477,6 +555,36 @@ mod tests {
         assert!(!opened && !closed, "opened={opened}, closed={closed}");
         adapter.destroy_session(id).await;
         assert!(adapter.open_session().await.is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Sogou 16.11 in an isolated headless x64 Wine prefix"]
+    async fn only_a_dispatched_release_allows_recycling() {
+        use xkeysym::key;
+        let mut adapter = sogou();
+        for ctrl in [true, false] {
+            let id = adapter.open_session().await.unwrap();
+            for keycode in [key::n, key::BackSpace] {
+                assert!(
+                    adapter
+                        .process_key(
+                            id,
+                            &KeyEvent {
+                                keycode,
+                                modifier: 0
+                            }
+                        )
+                        .await
+                );
+            }
+            let up = KeyEvent {
+                keycode: key::BackSpace,
+                modifier: (1 << 30) | if ctrl { 4 } else { 0 },
+            };
+            adapter.process_key(id, &up).await;
+            adapter.destroy_session(id).await;
+            assert_eq!(adapter.idle.len(), usize::from(!ctrl));
+        }
     }
 
     #[tokio::test]

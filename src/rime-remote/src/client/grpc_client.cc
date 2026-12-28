@@ -1,4 +1,7 @@
 #include "grpc_client.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <grpcpp/grpcpp.h>
 #include "rime_service.grpc.pb.h"
 #ifdef WEASEL_HVSOCK
@@ -60,10 +63,29 @@ struct GrpcImeClientV2::Transport {
 #endif
       return;
     }
-    tcp = RimeService::NewStub(
-        grpc::CreateChannel(target, grpc::InsecureChannelCredentials()));
+    channel = grpc::CreateChannel(target, grpc::InsecureChannelCredentials());
+    tcp = RimeService::NewStub(channel);
   }
 
+  // An idle synchronous channel may still report READY after peer shutdown.
+  // Poll for a pending disconnect before starting the next RPC, not after a
+  // failed write. A deadline of now can expire before the socket is polled
+  // on gRPC++ 1.51. Allow one millisecond only after an idle interval and
+  // respect the RPC deadline. Never retry based on channel state.
+  void PollAfterIdle(const ClientContext& context) {
+    using namespace std::chrono;
+    const auto now = duration_cast<milliseconds>(
+        steady_clock::now().time_since_epoch());
+    const milliseconds previous(
+        last_call_ms.exchange(now.count(), std::memory_order_relaxed));
+    if (previous.count() && now - previous >= milliseconds(250))
+      channel->WaitForStateChange(
+          GRPC_CHANNEL_READY,
+          (std::min)(context.deadline(), system_clock::now() + milliseconds(1)));
+  }
+
+  std::atomic<int64_t> last_call_ms{0};
+  std::shared_ptr<grpc::Channel> channel;
   std::unique_ptr<RimeService::Stub> tcp;
 #ifdef WEASEL_HVSOCK
   std::unique_ptr<weasel::HvSocketClient<RimeService>> hv;
@@ -78,8 +100,10 @@ template <class Method, class Request, class Response>
 Status GrpcImeClientV2::Call(Method method, ClientContext* context,
                              const Request& request, Response* response) {
   auto transport = std::atomic_load(&transport_);
-  if (transport && transport->tcp)
+  if (transport && transport->tcp) {
+    transport->PollAfterIdle(*context);
     return ((*transport->tcp).*method)(context, request, response);
+  }
 #ifdef WEASEL_HVSOCK
   if (transport && transport->hv)
     return transport->hv->Call(method, context, request, response);
@@ -168,7 +192,8 @@ bool GrpcImeClientV2::ProcessKey(uintptr_t session_id, int keycode, int mask) {
 }
 
 bool GrpcImeClientV2::ProcessKey(uintptr_t session_id, int keycode, int mask,
-                                  bool* request_release) {
+                                  bool* request_release, bool* session_expired) {
+  if (session_expired) *session_expired = false;
   if (request_release) *request_release = false;
   std::string my_session = FindSession(session_id);
   if (my_session.empty()) {
@@ -188,8 +213,21 @@ bool GrpcImeClientV2::ProcessKey(uintptr_t session_id, int keycode, int mask,
   Status status = Call(&RimeService::Stub::ProcessKey, &context, req, &resp);
 
   if (status.ok()) {
-    if (request_release && resp.accepted() && resp.session_id() == my_session)
-      *request_release = resp.request_release();
+    if (resp.session_id() == my_session) {
+      if (request_release && resp.accepted())
+        *request_release = resp.request_release();
+      if (session_expired && resp.session_expired() && !resp.accepted() &&
+          !resp.request_release()) {
+        // Invalidate only the token we sent. A late reply must never retire
+        // a replacement mapping or authorize opening another one over it.
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(session_id);
+        if (it != sessions_.end() && it->second == my_session) {
+          sessions_.erase(it);
+          *session_expired = true;
+        }
+      }
+    }
     return resp.accepted();
   }
   return false;

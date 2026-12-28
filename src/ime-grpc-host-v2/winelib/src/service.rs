@@ -2,13 +2,13 @@
 use crate::proto::rime_service_v2::{rime_service_server::RimeService, *};
 use crate::queue::{AdmissionError, Command, Queue, Reply};
 use crate::receive::Owned;
+use crate::session_id::SessionIds;
 use ime_companion_abi as abi;
 use tonic::{Request, Response, Status};
 
-pub struct Service(pub Queue);
-
-fn id(text: &str) -> usize {
-    text.parse().unwrap_or(0)
+pub struct Service {
+    queue: Queue,
+    ids: SessionIds,
 }
 
 fn unexpected() -> Status {
@@ -16,9 +16,16 @@ fn unexpected() -> Status {
 }
 
 impl Service {
+    pub fn new(queue: Queue) -> Self {
+        Self {
+            queue,
+            ids: SessionIds::new(),
+        }
+    }
+
     async fn call(&self, cmd: Command) -> Result<Reply, Status> {
         let unavailable = || Status::unavailable("IME owner stopped");
-        let rx = self.0.submit(cmd).map_err(|e| match e {
+        let rx = self.queue.submit(cmd).map_err(|e| match e {
             AdmissionError::Full => Status::resource_exhausted("IME queue full"),
             AdmissionError::Closed => unavailable(),
         })?;
@@ -62,7 +69,7 @@ impl RimeService for Service {
             return Err(unexpected());
         };
         Ok(Response::new(OpenSessionResponse {
-            session_id: session.to_string(),
+            session_id: self.ids.encode(session),
         }))
     }
 
@@ -74,12 +81,11 @@ impl RimeService for Service {
         let key = req
             .key_event
             .ok_or_else(|| Status::invalid_argument("Missing key_event"))?;
+        let id = self.ids.decode(&req.session_id);
         let Reply::Key {
             accepted,
             request_release,
-        } = self
-            .call(Command::Key(id(&req.session_id), (&key).into()))
-            .await?
+        } = self.call(Command::Key(id, (&key).into())).await?
         else {
             return Err(unexpected());
         };
@@ -87,6 +93,7 @@ impl RimeService for Service {
             session_id: req.session_id,
             accepted,
             request_release,
+            session_expired: id == 0,
         }))
     }
 
@@ -95,8 +102,9 @@ impl RimeService for Service {
         request: Request<GetContextRequest>,
     ) -> Result<Response<GetContextResponse>, Status> {
         let session_id = request.into_inner().session_id;
-        let Reply::Snapshot(Owned::Context(context)) =
-            self.call(Command::Context(id(&session_id))).await?
+        let Reply::Snapshot(Owned::Context(context)) = self
+            .call(Command::Context(self.ids.decode(&session_id)))
+            .await?
         else {
             return Err(unexpected());
         };
@@ -111,8 +119,9 @@ impl RimeService for Service {
         request: Request<GetCommitRequest>,
     ) -> Result<Response<GetCommitResponse>, Status> {
         let session_id = request.into_inner().session_id;
-        let Reply::Snapshot(Owned::Commit(text)) =
-            self.call(Command::Commit(id(&session_id))).await?
+        let Reply::Snapshot(Owned::Commit(text)) = self
+            .call(Command::Commit(self.ids.decode(&session_id)))
+            .await?
         else {
             return Err(unexpected());
         };
@@ -128,7 +137,9 @@ impl RimeService for Service {
         request: Request<DestroySessionRequest>,
     ) -> Result<Response<DestroySessionResponse>, Status> {
         let success = self
-            .flag(Command::Close(id(&request.into_inner().session_id)))
+            .flag(Command::Close(
+                self.ids.decode(&request.into_inner().session_id),
+            ))
             .await?;
         Ok(Response::new(DestroySessionResponse { success }))
     }
@@ -141,7 +152,7 @@ impl RimeService for Service {
         let index = u32::try_from(req.index)
             .map_err(|_| Status::invalid_argument("negative candidate index"))?;
         let success = self
-            .flag(Command::Select(id(&req.session_id), index))
+            .flag(Command::Select(self.ids.decode(&req.session_id), index))
             .await?;
         Ok(Response::new(SelectCandidateResponse { success }))
     }

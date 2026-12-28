@@ -309,6 +309,7 @@ pub struct TsfHostState {
     pub foreground_tip: Mutex<Option<GUID>>,
     pub proxy_key_sink_only: Mutex<bool>,
     pub active_context: Mutex<Option<ITfContext>>,
+    pub(super) recycled: std::cell::Cell<bool>,
     pub thread_mgr_event_sink: Mutex<Option<ITfThreadMgrEventSink>>,
     pub thread_focus_sink: Mutex<Option<ITfThreadFocusSink>>,
     pub active_lang_profile_sink: Mutex<Option<ITfActiveLanguageProfileNotifySink>>,
@@ -354,6 +355,7 @@ impl TsfHostState {
             foreground_tip: Mutex::new(None),
             proxy_key_sink_only: Mutex::new(false),
             active_context: Mutex::new(None),
+            recycled: std::cell::Cell::new(false),
             thread_mgr_event_sink: Mutex::new(None),
             thread_focus_sink: Mutex::new(None),
             active_lang_profile_sink: Mutex::new(None),
@@ -862,7 +864,12 @@ impl ITfThreadMgr_Impl for ThreadMgrProxy {
         self.state.notify_thread_focus_local(focused);
         *self.state.foreground_tip.lock().unwrap() = pdimfocus.map(|_| self.state.tip_clsid);
         self.state.notify_profile_activation_local(focused);
-        self.state.notify_set_focus(pdimfocus, prev.as_ref());
+        // After the first document, this additional proxy callback retains
+        // memory on every switch in the pooled TIP. Keep native SetFocus,
+        // context, key sink, thread and profile notifications intact.
+        if !self.state.recycled.get() {
+            self.state.notify_set_focus(pdimfocus, prev.as_ref());
+        }
         Ok(())
     }
 

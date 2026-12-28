@@ -5,17 +5,20 @@ use crate::proto::rime_service_v2::{
     OpenSessionResponse, ProcessKeyRequest, ProcessKeyResponse, SelectCandidateRequest,
     SelectCandidateResponse,
 };
+use crate::session_id::SessionIds;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tonic::{Request, Response, Status};
 
 pub struct RimeServerImpl {
+    ids: SessionIds,
     backend: Arc<Mutex<Box<dyn RimeBackend>>>,
 }
 
 impl RimeServerImpl {
     pub fn new(backend: Box<dyn RimeBackend>) -> Self {
         Self {
+            ids: SessionIds::new(),
             backend: Arc::new(Mutex::new(backend)),
         }
     }
@@ -30,7 +33,7 @@ impl RimeService for RimeServerImpl {
         let mut backend = self.backend.lock().await;
         if let Some(id) = backend.open_session().await {
             Ok(Response::new(OpenSessionResponse {
-                session_id: id.to_string(),
+                session_id: self.ids.encode(id),
             }))
         } else {
             Err(Status::internal("Failed to open session"))
@@ -42,15 +45,16 @@ impl RimeService for RimeServerImpl {
         request: Request<ProcessKeyRequest>,
     ) -> Result<Response<ProcessKeyResponse>, Status> {
         let req = request.into_inner();
-        let session_id = req.session_id.parse::<usize>().unwrap_or(0);
+        let session_id = self.ids.decode(&req.session_id);
         let mut backend = self.backend.lock().await;
 
         if let Some(key_event) = req.key_event {
-            let accepted = backend.process_key(session_id, &key_event).await;
+            let accepted = session_id != 0 && backend.process_key(session_id, &key_event).await;
 
             Ok(Response::new(ProcessKeyResponse {
                 session_id: req.session_id,
                 accepted,
+                session_expired: session_id == 0,
                 request_release: accepted && backend.request_release(&key_event),
             }))
         } else {
@@ -63,10 +67,14 @@ impl RimeService for RimeServerImpl {
         request: Request<GetContextRequest>,
     ) -> Result<Response<GetContextResponse>, Status> {
         let req = request.into_inner();
-        let session_id = req.session_id.parse::<usize>().unwrap_or(0);
+        let session_id = self.ids.decode(&req.session_id);
         let mut backend = self.backend.lock().await;
 
-        let context = backend.get_context(session_id).await;
+        let context = if session_id == 0 {
+            Default::default()
+        } else {
+            backend.get_context(session_id).await
+        };
         Ok(Response::new(GetContextResponse {
             session_id: req.session_id,
             context: Some(context),
@@ -78,18 +86,19 @@ impl RimeService for RimeServerImpl {
         request: Request<GetCommitRequest>,
     ) -> Result<Response<GetCommitResponse>, Status> {
         let req = request.into_inner();
-        let session_id = req.session_id.parse::<usize>().unwrap_or(0);
+        let session_id = self.ids.decode(&req.session_id);
         let mut backend = self.backend.lock().await;
 
-        let (commit_text, has_commit) = match backend.get_commit(session_id).await {
-            Some(text) => (text, true),
-            None => (String::new(), false),
+        let commit = if session_id == 0 {
+            None
+        } else {
+            backend.get_commit(session_id).await
         };
 
         Ok(Response::new(GetCommitResponse {
             session_id: req.session_id,
-            commit_text,
-            has_commit,
+            has_commit: commit.is_some(),
+            commit_text: commit.unwrap_or_default(),
         }))
     }
 
@@ -98,10 +107,12 @@ impl RimeService for RimeServerImpl {
         request: Request<DestroySessionRequest>,
     ) -> Result<Response<DestroySessionResponse>, Status> {
         let req = request.into_inner();
-        let session_id = req.session_id.parse::<usize>().unwrap_or(0);
+        let session_id = self.ids.decode(&req.session_id);
         let mut backend = self.backend.lock().await;
 
-        backend.destroy_session(session_id).await;
+        if session_id != 0 {
+            backend.destroy_session(session_id).await;
+        }
 
         Ok(Response::new(DestroySessionResponse { success: true }))
     }
@@ -111,12 +122,12 @@ impl RimeService for RimeServerImpl {
         request: Request<SelectCandidateRequest>,
     ) -> Result<Response<SelectCandidateResponse>, Status> {
         let req = request.into_inner();
-        let session_id = req.session_id.parse::<usize>().unwrap_or(0);
+        let session_id = self.ids.decode(&req.session_id);
         let index = usize::try_from(req.index)
             .map_err(|_| Status::invalid_argument("negative candidate index"))?;
         let mut backend = self.backend.lock().await;
 
-        let success = backend.select_candidate(session_id, index).await;
+        let success = session_id != 0 && backend.select_candidate(session_id, index).await;
 
         Ok(Response::new(SelectCandidateResponse { success }))
     }

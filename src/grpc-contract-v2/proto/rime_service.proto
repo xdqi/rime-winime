@@ -78,6 +78,9 @@ message ProcessKeyResponse {
   // An accepted press may request its actual release on this session. Repeated
   // presses share one release. Absence means false; never synthesize an up.
   bool request_release = 3;
+  // This host rejected the session token before dispatching the key. Never
+  // infer this from an ordinary decline, a timeout or a missing response.
+  bool session_expired = 4;
 }
 
 message GetContextRequest {

@@ -33,6 +33,8 @@ Run the probe from another terminal in the same isolated network namespace. It c
 
 Use a dedicated Wine prefix, desktop and clipboard. With x64 Wine Staging 12.0-rc3, leave `DISPLAY` and `WAYLAND_DISPLAY` unset or empty on the **server**. When creating a desktop EDIT fails, the host can use the message-only EDIT without `--show-window`. A hidden top-level window on a graphical desktop does not automatically take focus. On a private virtual display only, use `--show-window` to opt into a visible editor. Wine can filter Unix variables such as `WAYLAND_DISPLAY` from its Windows environment; do not rely on them to enforce isolation. Never share the service desktop or clipboard with a daily session.
 
+For UI-less Sogou without `--show-window` or `--tsf-wine-compat`, an idle worker can keep its thread and activated TIP after verified teardown. The next session gets a new native document and store, not the previous preedit or delivery slot. The first document uses the normal focus path. Later documents on the same worker use explicit native focus instead of retaining more HWND association entries, and omit the additional proxy `ITfThreadMgrEventSink::OnSetFocus` notification. Other profiles do not use this exception. Check incomplete input and an undelivered commit against a still-composing peer with `--ignored --exact reopened_session_gets_a_clean_document_not_just_an_empty_snapshot` in `test_grpc_candidates`.
+
 Run `/app/tsf_probe --strict` for the full sequence. For a cold start or two interleaved sessions, run the build-specific regression against a fresh isolated 16.11.0.6387 host:
 
 ```sh

@@ -75,6 +75,9 @@ impl TsfSession {
             self.recover_readiness(&preedit);
         }
         let handled = self.dispatch_key(key, &preedit);
+        if handled && key.keycode == key::BackSpace && key.modifier == 0 {
+            self.release_pending = true;
+        }
         if handled && down {
             if preedit != self.text.snapshot_utf8() {
                 self.pages = Default::default();
@@ -126,7 +129,13 @@ impl TsfSession {
         let before = activity.revision();
         let tested = unsafe {
             if is_keyup {
-                ks.TestKeyUp(wparam, lparam)
+                let result = ks.TestKeyUp(wparam, lparam);
+                // A successful test can end repeat even when it declines the
+                // up. A filtered chord, lost focus or COM failure cannot.
+                if key.keycode == key::BackSpace && rime_mod == 1 << 30 && result.is_ok() {
+                    self.release_pending = false;
+                }
+                result
             } else {
                 ks.TestKeyDown(wparam, lparam)
             }

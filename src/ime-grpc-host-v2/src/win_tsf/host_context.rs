@@ -467,7 +467,7 @@ impl ITfContextComposition_Impl for HostContext_Impl {
             range: unsafe { range.ok_or(E_INVALIDARG)?.Clone()? },
             owner: self.owner,
             owner_sink: owner_sink.clone(),
-            _sink: sink.cloned(),
+            sink: sink.cloned(),
             lock: self.lock.clone(),
             ended: Cell::new(false),
         }
@@ -523,7 +523,7 @@ struct Composition {
     range: ITfRange,
     owner: GUID,
     owner_sink: ITfContextOwnerCompositionSink,
-    _sink: Option<ITfCompositionSink>,
+    sink: Option<ITfCompositionSink>,
     lock: Lock,
     ended: Cell<bool>,
 }
@@ -556,6 +556,47 @@ impl ITfComposition_Impl for Composition_Impl {
         }
         unsafe { self.owner_sink.OnEndComposition(&view) }
     }
+}
+
+// Only our adapter owns this composition. Notify the TIP under a real write
+// grant before detaching the document. The sink may reenter EndComposition.
+#[implement(ITfEditSession)]
+struct TerminateEdit(ITfCompositionView);
+
+impl ITfEditSession_Impl for TerminateEdit_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let composition = self.0.cast_object_ref::<Composition>()?;
+        let active = self.0.cast::<ITfComposition>()?;
+        let notified = match &composition.sink {
+            Some(sink) => unsafe { sink.OnCompositionTerminated(ec, &active) },
+            None => Err(TF_E_DISCONNECTED.into()),
+        };
+        if !composition.ended.get() {
+            unsafe { active.EndComposition(ec)? };
+        }
+        notified
+    }
+}
+
+// No RefCell borrow across a callback. A native context owns its own teardown
+// and is not eligible for reuse, even if it happens to look empty.
+pub(super) fn terminate(context: &ITfContext, client: u32) -> Result<bool> {
+    let Ok(host) = context.cast_object_ref::<HostContext>() else {
+        return Ok(false);
+    };
+    let active = host.active.upgrade().ok_or(TF_E_DISCONNECTED)?;
+    let current = active.borrow().clone();
+    if let Some(view) = current {
+        let edit: ITfEditSession = TerminateEdit(view).into();
+        let status =
+            unsafe { context.RequestEditSession(client, &edit, TF_ES_READWRITE | TF_ES_SYNC) }?;
+        status.ok()?;
+        if status != S_OK {
+            return Ok(false);
+        }
+    }
+    let empty = active.borrow().is_none();
+    Ok(empty)
 }
 
 // One scratch document has at most one active composition. The enumerator

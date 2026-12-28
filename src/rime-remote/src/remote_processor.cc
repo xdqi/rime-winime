@@ -120,8 +120,30 @@ ProcessResult RemoteProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
   }
 
   bool request_release = false;
+  bool expired = false;
   bool accepted = state_->client->ProcessKey(
-      state_->session_id, keycode, mask, &request_release);
+      state_->session_id, keycode, mask, &request_release, &expired);
+  if (expired) {
+    // The new host explicitly rejected the old token before dispatch. Never
+    // infer this from a timeout, a missing reply or an ordinary IME decline.
+    pending_releases_.Clear();
+    const bool composing = state_->has_context();
+    // Losing an Open reply does not prove the replacement was never created.
+    // Stop after one attempt; require an explicit schema reopen on failure.
+    state_->grpc_session_open = state_->client->OpenSession(
+        state_->session_id, config_.backend_schema_id);
+    if (composing) {
+      // The key addressed a lost composition (possibly its confirmation).
+      // Neither apply it to an empty document nor leak it into the editor.
+      state_->ClearContext();
+      RenderContext();
+      return kAccepted;
+    }
+    if (!state_->grpc_session_open || ctx->IsComposing())
+      return kNoop;  // Do not clear another processor's local composition.
+    accepted = state_->client->ProcessKey(
+        state_->session_id, keycode, mask, &request_release);
+  }
   pending_releases_.Press(keycode, mask, request_release);
 
   LOG(INFO) << "[remote] ProcessKey(key=" << keycode

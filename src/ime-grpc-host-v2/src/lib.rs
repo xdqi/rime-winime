@@ -24,3 +24,4 @@ mod win_rpc;
 pub mod win_backend;
 
 pub mod server;
+mod session_id;

@@ -55,6 +55,13 @@ pub(super) fn startup_grace(clsid: GUID, wine_compat: bool) -> Option<Duration> 
     (wine_compat && clsid == WETYPE).then_some(Duration::from_secs(2))
 }
 
+// Only this UI-less profile has passed the detach/reopen and unfinished
+// composition trials. Do not retain an arbitrary TIP between clients.
+pub(super) fn reusable_sta(clsid: GUID, ui_less: bool, wine_compat: bool) -> bool {
+    const SOGOU: GUID = GUID::from_u128(0xE7EA138E_69F8_11D7_A6EA_00065B844310);
+    ui_less && !wine_compat && clsid == SOGOU
+}
+
 pub(super) fn prefers_keyboard_confirmation(clsid: GUID) -> bool {
     // WeType 3.0.5 Finalize inserts text but leaves its external engine composing.
     clsid == WETYPE
