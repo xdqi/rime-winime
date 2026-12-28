@@ -2,11 +2,11 @@
 
 use super::diag::tsf_step;
 use super::profile::{fill_tip_profile_from_input_profiles, sync_input_processor_profile};
+use super::readiness::{Activity, FULL_WAIT};
 use super::registry::{guid_to_registry_string, TipInfo};
 use super::thread_mgr_wrap::{acquire_lang_bar_item_mgr, ThreadMgrProxy, TsfHostState};
 use super::{system_menu, tip_loader, ui_less};
 use std::sync::Arc;
-use std::time::Duration;
 use windows::core::Interface;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -32,44 +32,49 @@ pub(super) struct Apartment {
     pub(super) state: Arc<TsfHostState>,
     pub(super) thread_mgr: ITfThreadMgr,
     pub(super) client_id: u32,
+    pub(super) ui_less: bool,
     loaded_tip: tip_loader::LoadedTip,
     _activation: ui_less::Activation,
     _com: CoInitGuard,
 }
 
+const MESSAGE_LIMIT: usize = 256;
+
+fn drain_messages(activity: &Activity) -> usize {
+    let mut msg = MSG::default();
+    for count in 0..MESSAGE_LIMIT {
+        unsafe {
+            if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                return count;
+            }
+            let _ = TranslateMessage(&msg);
+            let _ = DispatchMessageW(&msg);
+        }
+    }
+    // A queued edit may still follow the last message. Invalidate both the
+    // current short wait and the next key's history, even without a callback.
+    activity.changed();
+    MESSAGE_LIMIT
+}
+
 impl Apartment {
     pub(super) fn pump_thread_messages(&self, reason: &str) {
-        unsafe {
-            let mut total = 0usize;
-            loop {
-                let mut msg = MSG::default();
-                if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    break;
-                }
-                total += 1;
-                let _ = TranslateMessage(&msg);
-                let _ = DispatchMessageW(&msg);
-                if total >= 256 {
-                    tsf_step(format!(
-                        "[tsf] pump_thread_messages reason={} hit cap={}",
-                        reason, total
-                    ));
-                    break;
-                }
-            }
-            if reason == "idle" {
-                return;
-            }
+        let total = drain_messages(&self.state.activity);
+        if total == MESSAGE_LIMIT {
             tsf_step(format!(
-                "[tsf] pump_thread_messages reason={} processed={}",
-                reason, total
+                "[tsf] pump_thread_messages reason={reason} hit cap={total}"
+            ));
+        }
+        if reason != "idle" {
+            tsf_step(format!(
+                "[tsf] pump_thread_messages reason={reason} processed={total}"
             ));
         }
     }
 
     pub(super) fn settle_focus_async(&self, reason: &str) {
         self.pump_thread_messages(reason);
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(FULL_WAIT);
         self.pump_thread_messages(&format!("{}+sleep", reason));
     }
 
@@ -166,6 +171,7 @@ impl Apartment {
             state,
             thread_mgr,
             client_id,
+            ui_less,
             loaded_tip,
         })
     }
@@ -182,4 +188,30 @@ impl Drop for Apartment {
         }
         tsf_step("[tsf] TsfRimeAdapter::drop done");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn capped_pump_invalidates_quiet_revision() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL};
+
+    // Use a private queue: do not drain a test runner's STA.
+    std::thread::spawn(|| {
+        let events = Activity::default();
+        drain_messages(&events);
+        let before = events.revision();
+        for _ in 0..=MESSAGE_LIMIT {
+            unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0)) }
+                .unwrap();
+        }
+        assert_eq!(drain_messages(&events), MESSAGE_LIMIT);
+        assert!(events.revision() != before);
+        let after = events.revision();
+        assert_eq!(drain_messages(&events), 1);
+        assert!(events.revision() == after);
+    })
+    .join()
+    .unwrap();
 }

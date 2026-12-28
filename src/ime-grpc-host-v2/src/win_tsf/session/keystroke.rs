@@ -3,7 +3,8 @@
 use super::TsfSession;
 use crate::win_keymap;
 use crate::win_model::KeyEvent;
-use crate::win_tsf::{apartment::Apartment, diag::tsf_step};
+use crate::win_tsf::{apartment::Apartment, diag::tsf_step, readiness::FULL_WAIT};
+use std::time::Instant;
 use windows::core::Interface;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SetKeyboardState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_SHIFT,
@@ -70,7 +71,10 @@ impl TsfSession {
             None
         };
         let preedit = self.text.snapshot_utf8();
-        let handled = self.dispatch_key(key);
+        if down {
+            self.recover_readiness(&preedit);
+        }
+        let handled = self.dispatch_key(key, &preedit);
         if handled && down {
             if preedit != self.text.snapshot_utf8() {
                 self.pages = Default::default();
@@ -85,7 +89,7 @@ impl TsfSession {
         handled
     }
 
-    fn dispatch_key(&mut self, key: &KeyEvent) -> bool {
+    fn dispatch_key(&mut self, key: &KeyEvent, prior: &str) -> bool {
         let text = &self.text;
         let rime_mod = key.modifier;
         let is_keyup = (rime_mod & (1 << 30)) != 0;
@@ -118,6 +122,8 @@ impl TsfSession {
         }
 
         let lparam = windows::Win32::Foundation::LPARAM(lparam as isize);
+        let activity = &self.sta.state.activity;
+        let before = activity.revision();
         let tested = unsafe {
             if is_keyup {
                 ks.TestKeyUp(wparam, lparam)
@@ -159,17 +165,32 @@ impl TsfSession {
         .map(|b| b.as_bool())
         .unwrap_or(false);
 
+        let current = text.snapshot_utf8();
         tsf_step(format!(
             "[tsf] process_key: key_{} -> {} text='{}'",
             if is_keyup { "up" } else { "down" },
             handled,
-            text.snapshot_utf8()
+            current
         ));
 
-        if !is_keyup && handled {
-            self.sta.settle_focus_async("process_key_post");
-        } else {
+        if is_keyup || !handled {
             self.sta.pump_thread_messages("process_key_post");
+        } else if let Some(readiness) = &mut self.readiness {
+            let dispatched = activity.revision();
+            let changed = !current.is_empty() && prior != current && text.is_composing();
+            let mut wait =
+                readiness.wait_after_down(key, before, dispatched, changed, Instant::now());
+            // Never sleep through a queued edit, even on the fast path.
+            self.sta.pump_thread_messages("process_key_post");
+            if activity.revision() != dispatched {
+                wait = FULL_WAIT;
+            }
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+                self.sta.pump_thread_messages("process_key_post+sleep");
+            }
+        } else {
+            self.sta.settle_focus_async("process_key_post");
         }
         let edited = if capture_edit && handled {
             text.take_editor_input()

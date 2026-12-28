@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
+use std::sync::Arc;
 use windows::core::{
     implement, IUnknown, IUnknownImpl, Interface, Result, GUID, HRESULT, PCWSTR, PWSTR, VARIANT,
 };
@@ -15,12 +16,14 @@ use windows::Win32::System::Com::{IDataObject, IEnumGUID};
 use windows::Win32::UI::TextServices::*;
 
 use super::diag::tsf_step;
+use super::readiness::Activity;
 
 pub(super) fn adapt(
     doc: ITfDocumentMgr,
     context: ITfContext,
     store: &ITextStoreACP,
     owner: GUID,
+    activity: Arc<Activity>,
 ) -> Result<(ITfDocumentMgr, ITfContext)> {
     match context.cast::<ITfContextComposition>() {
         Ok(_) => return Ok((doc, context)),
@@ -37,6 +40,7 @@ pub(super) fn adapt(
         native: context,
         store: store.clone(),
         owner,
+        activity,
         lock: Rc::default(),
         values: Rc::default(),
         anchors: Rc::default(),
@@ -111,6 +115,7 @@ type Lock = Rc<Cell<Option<Grant>>>;
 // the Wine 11.5 context would overwrite its single currentEditSession slot.
 #[implement(ITfEditSession)]
 struct Edit {
+    activity: Arc<Activity>,
     lock: Lock,
     client: u32,
     write: bool,
@@ -124,6 +129,7 @@ impl ITfEditSession_Impl for Edit_Impl {
             write: self.write,
         }));
         let result = unsafe { self.callback.DoEditSession(cookie) };
+        self.activity.changed();
         self.lock.set(previous);
         result
     }
@@ -151,6 +157,7 @@ fn check(lock: &Lock, ec: u32, write: bool) -> Result<()> {
     ITfSource
 )]
 struct HostContext {
+    activity: Arc<Activity>,
     document: Rc<OnceCell<windows::core::Weak<ITfDocumentMgr>>>,
     native: ITfContext,
     store: ITextStoreACP,
@@ -192,10 +199,12 @@ impl ITfContext_Impl for HostContext_Impl {
             }
             self.lock.set(Some(Grant { write, ..grant }));
             let result = unsafe { session.DoEditSession(grant.cookie) };
+            self.activity.changed();
             self.lock.set(Some(grant));
             return Ok(result.map_or_else(|e| e.code(), |_| S_OK));
         }
         let edit: ITfEditSession = Edit {
+            activity: self.activity.clone(),
             lock: self.lock.clone(),
             client: tid,
             write,

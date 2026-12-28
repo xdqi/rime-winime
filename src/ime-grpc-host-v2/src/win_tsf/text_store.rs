@@ -20,6 +20,7 @@ use windows::Win32::UI::TextServices::{
 };
 
 use super::diag::tsf_step;
+use super::readiness::Activity;
 
 /// Shared buffer for reading composition in `get_context`.
 pub struct TextStoreInner {
@@ -27,6 +28,7 @@ pub struct TextStoreInner {
     pub sel_start: Mutex<i32>,
     pub sel_end: Mutex<i32>,
     composition_active: Mutex<bool>,
+    activity: Arc<Activity>,
     sink: Mutex<Option<ITextStoreACPSink>>,
     sink_mask: Mutex<u32>,
     requested_attrs: Mutex<VecDeque<(GUID, bool)>>,
@@ -36,12 +38,23 @@ pub struct TextStoreInner {
 
 impl Default for TextStoreInner {
     fn default() -> Self {
+        Self::with_activity(Arc::default())
+    }
+}
+
+impl TextStoreInner {
+    pub(super) fn new_with_activity(activity: Arc<Activity>) -> Arc<Self> {
+        Arc::new(Self::with_activity(activity))
+    }
+
+    fn with_activity(activity: Arc<Activity>) -> Self {
         let (hwnd, message_only) = editor::create_host_window();
         Self {
             buf: Mutex::new(Vec::new()),
             sel_start: Mutex::new(0),
             sel_end: Mutex::new(0),
             composition_active: Mutex::new(false),
+            activity,
             sink: Mutex::new(None),
             sink_mask: Mutex::new(0),
             requested_attrs: Mutex::new(VecDeque::new()),
@@ -49,11 +62,9 @@ impl Default for TextStoreInner {
             message_only,
         }
     }
-}
 
-impl TextStoreInner {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
+        Self::new_with_activity(Arc::default())
     }
 
     pub fn snapshot_utf8(&self) -> String {
@@ -170,6 +181,7 @@ impl TextStoreAcp {
         };
         let old_end = end as i32;
         buf.splice(start..end, text.iter().copied());
+        self.inner.activity.wrote();
         let change = TS_TEXTCHANGE {
             acpStart: start as i32,
             acpOldEnd: old_end,
@@ -743,6 +755,7 @@ impl ITfContextOwnerCompositionSink_Impl for TextStoreAcp {
         _pcomposition: Option<&ITfCompositionView>,
     ) -> windows::core::Result<BOOL> {
         *self.inner.composition_active.lock().unwrap() = true;
+        self.inner.activity.changed();
         let (start, end) = self.current_attr_range();
         self.notify_composition_attr_change(start, end);
         tsf_step(format!(
@@ -757,6 +770,7 @@ impl ITfContextOwnerCompositionSink_Impl for TextStoreAcp {
         _pcomposition: Option<&ITfCompositionView>,
         _prangenew: Option<&ITfRange>,
     ) -> windows::core::Result<()> {
+        self.inner.activity.changed();
         let (start, end) = self.current_attr_range();
         self.notify_composition_attr_change(start, end);
         tsf_step(format!(
@@ -771,6 +785,7 @@ impl ITfContextOwnerCompositionSink_Impl for TextStoreAcp {
         _pcomposition: Option<&ITfCompositionView>,
     ) -> windows::core::Result<()> {
         *self.inner.composition_active.lock().unwrap() = false;
+        self.inner.activity.ended();
         let (start, end) = self.current_attr_range();
         self.notify_composition_attr_change(start, end);
         tsf_step(format!(

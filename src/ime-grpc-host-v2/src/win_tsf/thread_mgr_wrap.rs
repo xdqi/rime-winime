@@ -316,6 +316,7 @@ pub struct TsfHostState {
     function_providers: Mutex<Vec<FunctionProviderRegistration>>,
     source_single_sinks: Mutex<Vec<SourceSingleRegistration>>,
     local_lang_bar_items: Mutex<Vec<LocalLangBarItemRegistration>>,
+    pub(super) activity: Arc<super::readiness::Activity>,
     pub ui_element_sink: Mutex<Option<ITfUIElementSink>>,
     pub ui_elements: Mutex<Vec<(u32, ITfUIElement)>>,
     pub next_ui_element_id: Mutex<u32>,
@@ -360,6 +361,7 @@ impl TsfHostState {
             function_providers: Mutex::new(Vec::new()),
             source_single_sinks: Mutex::new(Vec::new()),
             local_lang_bar_items: Mutex::new(Vec::new()),
+            activity: Arc::default(),
             ui_element_sink: Mutex::new(None),
             ui_elements: Mutex::new(Vec::new()),
             next_ui_element_id: Mutex::new(1),
@@ -616,6 +618,7 @@ impl TsfHostState {
         let id = *next_id;
         *next_id = next_id.saturating_add(1);
         self.ui_elements.lock().unwrap().push((id, element.clone()));
+        self.activity.changed();
         unsafe {
             if !pdwuielementid.is_null() {
                 *pdwuielementid = id;
@@ -637,6 +640,7 @@ impl TsfHostState {
     }
 
     fn ui_element_update(&self, id: u32) {
+        self.activity.changed();
         if let Some(sink) = self.ui_element_sink.lock().unwrap().clone() {
             unsafe {
                 let _ = sink.UpdateUIElement(id);
@@ -649,6 +653,7 @@ impl TsfHostState {
             .lock()
             .unwrap()
             .retain(|(cur, _)| *cur != id);
+        self.activity.changed();
         if let Some(sink) = self.ui_element_sink.lock().unwrap().clone() {
             unsafe {
                 let _ = sink.EndUIElement(id);

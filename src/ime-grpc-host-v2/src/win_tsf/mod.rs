@@ -2,6 +2,7 @@ mod apartment;
 pub mod diag;
 mod host_context;
 mod profile;
+mod readiness;
 pub mod registry;
 mod session;
 mod system_menu;

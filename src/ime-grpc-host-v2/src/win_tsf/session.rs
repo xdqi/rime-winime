@@ -8,6 +8,7 @@ use super::diag::tsf_step;
 use super::profile::{
     initialize_keyboard_compartments, log_compartment_snapshot, set_compartment_i4,
 };
+use super::readiness::Readiness;
 use super::text_store::{TextStoreAcp, TextStoreInner};
 use super::tip_policy::{self, ThreadMode};
 use super::{host_context, tsf_candidates};
@@ -28,6 +29,7 @@ pub(super) struct TsfSession {
     pub(super) text: Arc<TextStoreInner>,
     pub(super) pending_commit: Option<String>,
     pages: tsf_candidates::PageState,
+    readiness: Option<Readiness>,
     pub(super) capture_editor: bool,
     // Drop all document interfaces before deactivating the TIP and uninitializing COM.
     pub(super) sta: Apartment,
@@ -63,7 +65,7 @@ impl Apartment {
             };
             tsf_step("[tsf] open_session: CreateDocumentMgr ok");
 
-            let text_inner = TextStoreInner::new();
+            let text_inner = TextStoreInner::new_with_activity(self.state.activity.clone());
             let store = TextStoreAcp::with_inner(text_inner.clone());
             let store_iface: ITextStoreACP = store.into();
             let hwnd = text_inner.hwnd();
@@ -112,10 +114,15 @@ impl Apartment {
                 tracing::error!("Push: {:?}", e);
                 return None;
             }
-            let (doc_mgr, ctx) =
-                host_context::adapt(doc_mgr, ctx, &store_iface, self.state.tip_clsid)
-                    .map_err(|e| tracing::error!("TSF context adapter: {e}"))
-                    .ok()?;
+            let (doc_mgr, ctx) = host_context::adapt(
+                doc_mgr,
+                ctx,
+                &store_iface,
+                self.state.tip_clsid,
+                self.state.activity.clone(),
+            )
+            .map_err(|e| tracing::error!("TSF context adapter: {e}"))
+            .ok()?;
             self.state.set_active_context(Some(ctx.clone()));
             self.state.notify_push_context(&ctx);
             tsf_step(format!(
@@ -179,6 +186,7 @@ impl Apartment {
                 text: text_inner,
                 pending_commit: None,
                 pages: Default::default(),
+                readiness: self.ui_less.then(Readiness::default),
                 sta: self,
             })
         }
@@ -201,6 +209,24 @@ impl Drop for TsfSession {
 }
 
 impl TsfSession {
+    // External clear sends Escape and reads only the commit. Also check before
+    // the next down, not just on GetContext. EnumUIElements uses this registry:
+    // requiring it to be empty avoids interpreting a failed menu read as idle.
+    fn recover_readiness(&mut self, preedit: &str) {
+        if let Some(readiness) = &mut self.readiness {
+            let state = &self.sta.state;
+            readiness.recover_if_ended(state.activity.revision(), || {
+                preedit.is_empty()
+                    && !self.text.is_composing()
+                    && self.pending_commit.is_none()
+                    && state
+                        .ui_elements
+                        .try_lock()
+                        .is_ok_and(|elements| elements.is_empty())
+            });
+        }
+    }
+
     fn snapshot(&self) -> Option<tsf_candidates::Snapshot> {
         unsafe { tsf_candidates::snapshot(&self.sta.thread_mgr, Some(&self.doc_mgr)) }
     }
@@ -209,6 +235,7 @@ impl TsfSession {
         self.sta.pump_thread_messages("get_context_pre");
         self.collect_commit(None);
         let s = self.text.snapshot_utf8();
+        self.recover_readiness(&s);
         let mut menu = self.snapshot().map(|page| page.menu);
         if let Some(menu) = &mut menu {
             self.pages.apply(menu);
