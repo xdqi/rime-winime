@@ -117,3 +117,54 @@ pub fn rime_to_vk(keycode: u32) -> VIRTUAL_KEY {
 pub fn make_l_key_data(_vk: VIRTUAL_KEY, _is_keyup: bool, _is_alt: bool) -> u32 {
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_A;
+
+    #[test]
+    fn shift_changes_the_symbol_but_not_the_virtual_key() {
+        for (plain, shifted, vk) in [
+            (xk::a, xk::A, VK_A),
+            (xk::_1, xk::exclam, VK_1),
+            (xk::_0, xk::parenright, VK_0),
+            (xk::slash, xk::question, VK_OEM_2),
+            (xk::equal, xk::plus, VK_OEM_PLUS),
+        ] {
+            assert_eq!(rime_to_vk(plain), vk);
+            assert_eq!(rime_to_vk(shifted), vk);
+            assert!(!is_shifted_char(plain));
+            assert!(is_shifted_char(shifted));
+        }
+    }
+
+    #[test]
+    fn modifiers_navigation_and_unknown_keysyms_do_not_imply_shift() {
+        for (key, vk) in [
+            (xk::Shift_L, VK_LSHIFT),
+            (xk::Shift_R, VK_RSHIFT),
+            (xk::Control_L, VK_LCONTROL),
+            (xk::Control_R, VK_RCONTROL),
+            (xk::Alt_L, VK_LMENU),
+            (xk::Alt_R, VK_RMENU),
+            (xk::Left, VK_LEFT),
+            (xk::Next, VK_NEXT),
+            (xk::BackSpace, VK_BACK),
+            (0x1008_ff12, VIRTUAL_KEY(0xff12)),
+        ] {
+            assert_eq!(rime_to_vk(key), vk);
+            assert!(!is_shifted_char(key));
+        }
+    }
+
+    #[test]
+    fn key_message_flags_preserve_repeat_count_and_layout_scan_code() {
+        let scan = unsafe { MapVirtualKeyW(VK_A.0.into(), MAPVK_VK_TO_VSC) } & 0xff;
+        let down = 1 | (scan << 16);
+        assert_eq!(make_l_key_data(VK_A, false, false), down);
+        assert_eq!(make_l_key_data(VK_A, false, true), down | 0x2000_0000);
+        assert_eq!(make_l_key_data(VK_A, true, false), down | 0xc000_0000);
+        assert_eq!(make_l_key_data(VK_A, true, true), down | 0xe000_0000);
+    }
+}
