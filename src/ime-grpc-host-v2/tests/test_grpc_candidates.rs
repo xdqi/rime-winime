@@ -1,4 +1,5 @@
-//! Run against a fresh, isolated Sogou or QQ Pinyin host, not a live service.
+//! Run shared cases against a fresh, isolated Sogou or QQ Pinyin host.
+//! Ignored cases name their required TIP. Never use a live service.
 //! GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --test test_grpc_candidates
 mod common;
 
@@ -328,5 +329,135 @@ async fn japanese_conversion_replaces_the_same_composition() {
     client.key(&id, key::Escape).await;
     assert!(client.context(&id).await.composition.is_none());
     assert!(client.commit(&id).await.is_empty());
+    client.close(&id).await;
+}
+
+// Check the visible page and its preedit in one reply. This fixture has nine
+// entries on each of the first two pages, not the whole native list.
+fn japanese_page(context: &RimeContextProto, number: i32, highlight: usize) -> &MenuProto {
+    let menu = context.menu.as_ref().expect("no Japanese candidate menu");
+    assert_eq!(menu.page_no, number);
+    assert_eq!(menu.page_size, 9);
+    assert_eq!(menu.num_candidates, 9);
+    assert_eq!(menu.candidates.len(), 9);
+    assert!(!menu.is_last_page);
+    assert_eq!(menu.highlighted_candidate_index, highlight as i32);
+    let current = &menu.candidates[highlight].text;
+    assert!(!current.is_empty());
+    assert_eq!(&context.composition.as_ref().unwrap().preedit, current);
+    assert_ne!(menu.candidates[0].text, menu.candidates[1].text);
+    menu
+}
+
+async fn japanese_menu(client: &mut Client, id: &str) -> MenuProto {
+    // A fresh dictionary does not reliably offer a list for the first word.
+    // The preceding sentence is part of the fixture, not a host workaround.
+    client.key(id, key::period).await;
+    assert!(client.commit(id).await.is_empty());
+    client.key(id, key::Return).await;
+    assert_eq!(client.commit(id).await, "。");
+    client.type_word(id, "nihonn").await;
+    client.key(id, key::space).await;
+    assert!(client.commit(id).await.is_empty());
+    assert_eq!(
+        client.context(id).await.composition.unwrap().preedit,
+        "日本"
+    );
+    client.key(id, key::space).await;
+    assert!(client.commit(id).await.is_empty());
+    japanese_page(&client.context(id).await, 0, 1).clone()
+}
+
+async fn japanese_click(client: &mut Client, id: &str, index: i32, expected: &str) {
+    // The list can close inside SetSelection. Observe the actual result even
+    // when the host cannot verify the selection and returns false.
+    client.select(id, index).await;
+    assert!(client.commit(id).await.is_empty());
+    let selected = client.context(id).await;
+    assert!(selected.menu.is_none() && selected.commit_text_preview.is_empty());
+    assert_eq!(selected.composition.as_ref().unwrap().preedit, expected);
+    tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+    assert!(client.commit(id).await.is_empty());
+    assert_eq!(client.context(id).await, selected);
+}
+
+async fn japanese_return(client: &mut Client, id: &str, expected: &str) {
+    client.key(id, key::Return).await;
+    assert_eq!(client.commit(id).await, expected);
+    assert_eq!(client.context(id).await, RimeContextProto::default());
+    assert!(client.commit(id).await.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh Google Japanese Input 3.35 TSF host"]
+async fn japanese_return_commits_the_highlight() {
+    let mut client = Client::connect().await;
+    let id = client.open().await;
+    let menu = japanese_menu(&mut client, &id).await;
+    japanese_return(&mut client, &id, &menu.candidates[1].text).await;
+    client.close(&id).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh Google Japanese Input 3.35 TSF host"]
+async fn japanese_highlight_click_can_be_cancelled() {
+    let mut client = Client::connect().await;
+    let id = client.open().await;
+    let menu = japanese_menu(&mut client, &id).await;
+    japanese_click(&mut client, &id, 1, &menu.candidates[1].text).await;
+    client.key(&id, key::Escape).await;
+    assert!(client.commit(&id).await.is_empty());
+    assert_eq!(
+        client.context(&id).await.composition.unwrap().preedit,
+        "にほん"
+    );
+    client.key(&id, key::Escape).await;
+    assert!(client.commit(&id).await.is_empty());
+    assert_eq!(client.context(&id).await, RimeContextProto::default());
+    client.close(&id).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh Google Japanese Input 3.35 TSF host"]
+async fn japanese_click_preserves_the_next_conversion() {
+    let mut client = Client::connect().await;
+    let id = client.open().await;
+    let menu = japanese_menu(&mut client, &id).await;
+    let index = menu
+        .candidates
+        .iter()
+        .position(|item| item.text == "二本")
+        .expect("expected 二本 on the first page");
+    japanese_click(&mut client, &id, index as i32, "二本").await;
+    for code in b"toukyou " {
+        client.key(&id, u32::from(*code)).await;
+        assert!(client.commit(&id).await.is_empty());
+    }
+    assert_eq!(
+        client.context(&id).await.composition.unwrap().preedit,
+        "二本東京"
+    );
+    japanese_return(&mut client, &id, "二本東京").await;
+    client.close(&id).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh Google Japanese Input 3.35 TSF host"]
+async fn japanese_second_page_click_waits_for_return() {
+    let mut client = Client::connect().await;
+    let id = client.open().await;
+    let first = japanese_menu(&mut client, &id).await;
+    client.key(&id, key::Next).await;
+    assert!(client.commit(&id).await.is_empty());
+    let before = client.context(&id).await;
+    let page = japanese_page(&before, 1, 0);
+    let target = &page.candidates[1].text;
+    assert!(!target.is_empty());
+    assert_ne!(target, &first.candidates[1].text);
+    assert!(!client.select(&id, 9).await);
+    assert!(client.commit(&id).await.is_empty());
+    assert_eq!(client.context(&id).await, before);
+    japanese_click(&mut client, &id, 1, target).await;
+    japanese_return(&mut client, &id, target).await;
     client.close(&id).await;
 }

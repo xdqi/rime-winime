@@ -141,7 +141,8 @@ Selects a candidate by index on the current page.
 - IMM32 checks the visible page, moves the native highlight and verifies the candidate list before confirming. Numeric keys are not universal selection keys.
 - TSF verifies selection before `Finalize` when using the Behavior interface, or chooses native keyboard confirmation up front. It does not retry a failed Behavior operation with keys.
 - A successful selection may commit text or advance a partial composition. A dismissed list alone is not a commit.
-- Refresh `GetCommit()` and `GetContext()` even after a declined or timed-out selection. Do not insert the display label as a substitute for committed text.
+- `success=false` does not guarantee unchanged state. For example, [Google Japanese Input under Wine](TSF_WINE_COMPAT.md) can update preedit and close the list inside `SetSelection`, before the host can verify the new highlight.
+- Read `GetCommit()` then `GetContext()` even after a declined or timed-out selection. Do not retry the selection, send an extra confirmation key or insert the display label as a substitute for committed text.
 
 ---
 

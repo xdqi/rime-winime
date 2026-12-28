@@ -27,6 +27,17 @@ GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_can
 GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_conversion_replaces_the_same_composition
 ```
 
+For the Google Japanese Input 3.35 UI-less selection cases, run **one** command per fresh isolated host and dictionary, inside its loopback namespace. Each case first types `.` and presses Return to commit `。`, then enters `nihonn` and presses Space twice. The preceding punctuation is test input, not an activation step for clients. The fresh test dictionary exposes nine items per page on the first two pages, with zero-based highlights 1 and 0 respectively. These are fixture expectations, not a page-size policy for other IMEs.
+
+```sh
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_return_commits_the_highlight
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_highlight_click_can_be_cancelled
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_click_preserves_the_next_conversion
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_second_page_click_waits_for_return
+```
+
+In this fixture, Return with the list open commits the highlighted item. A selection RPC instead closes the list and leaves an editable conversion, even for the current highlight. Two Escapes cancel it. Choosing `二本` then typing `toukyou` and Space keeps `二本東京` in preedit until Return. On page two an out-of-range index must leave the context intact; selecting the second item changes preedit, and a separate Return commits it once. Check `GetCommit` and then `GetContext` even on `success=false`. Do not retry, insert the display label or automatically send Return.
+
 ## 兼容范围
 
 Wine 12.0-rc3 的 `TF_CreateCategoryMgr` 和 `TF_CreateLangBarItemMgr` 入口不能满足这两款 TIP 的激活需求。兼容模式在创建 TIP 后、激活前，仅在当前进程内调整已知 TIP 模块的导入绑定。Google 直接导入两个工厂；微信动态查询系统 MSCTF，宿主对这两个名字返回兼容实现，其余查询交还原有 Win32 接口。类别管理器由 Wine 的 COM 类提供，语言栏管理器使用当前 STA 的宿主代理。最后一个使用者销毁时恢复绑定。不替换系统或前缀 DLL，不写入输入法文件，不修改 ntdll。版本不匹配或无法唯一识别绑定时应停止初始化，而不是继续调用缺失的入口。
