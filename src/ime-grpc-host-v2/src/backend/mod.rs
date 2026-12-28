@@ -1,3 +1,6 @@
+#[cfg(windows)]
+pub(crate) mod windows;
+
 #[cfg(not(windows))]
 pub mod rime_ffi;
 

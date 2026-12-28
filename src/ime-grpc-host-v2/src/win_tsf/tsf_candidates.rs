@@ -7,7 +7,8 @@ use windows::Win32::UI::TextServices::{
 };
 use xkeysym::key;
 
-use crate::proto::rime_service_v2::{CandidateProto, MenuProto};
+pub use crate::backend::windows::menu_from_ui_element_mgr;
+use crate::win_model::{Candidate, Menu};
 
 /// Each worker owns exactly one document. Some TIPs do not implement
 /// GetDocumentMgr. Accept a unique unbound list, never a foreign document.
@@ -54,7 +55,7 @@ pub unsafe fn find_candidate_list_ui_element(
 
 pub(super) struct Snapshot {
     pub list: ITfCandidateListUIElement,
-    pub menu: MenuProto,
+    pub menu: Menu,
     offset: u32,
     pub selection: Option<usize>,
 }
@@ -70,7 +71,7 @@ impl Snapshot {
 
 // Do not remove arbitrary whitespace. Some TIPs append one ASCII layout
 // space to every display label, including symbols and abbreviated labels.
-fn remove_display_padding(labels: &mut [CandidateProto]) {
+fn remove_display_padding(labels: &mut [Candidate]) {
     if labels.iter().all(|c| {
         c.text
             .strip_suffix(' ')
@@ -122,14 +123,14 @@ pub(super) unsafe fn snapshot(
     let mut candidates = Vec::new();
     for i in offset..end {
         // Never compress the indices if a string cannot be read.
-        candidates.push(CandidateProto {
+        candidates.push(Candidate {
             text: list.GetString(i).ok()?.to_string(),
             ..Default::default()
         });
     }
     remove_display_padding(&mut candidates);
     let size = (end - offset) as i32;
-    let menu = MenuProto {
+    let menu = Menu {
         candidates,
         page_size: size,
         page_no: i32::try_from(current).ok()?,
@@ -146,10 +147,10 @@ pub(super) unsafe fn snapshot(
     })
 }
 
-pub unsafe fn menu_from_ui_element_mgr(
+pub(crate) unsafe fn native_menu(
     thread_mgr: &ITfThreadMgr,
     doc: Option<&ITfDocumentMgr>,
-) -> Option<MenuProto> {
+) -> Option<Menu> {
     Some(snapshot(thread_mgr, doc)?.menu)
 }
 
@@ -217,7 +218,7 @@ pub(super) struct PageState {
 }
 
 impl PageState {
-    pub fn observe(&mut self, code: u32, before: &MenuProto, after: &MenuProto) {
+    pub fn observe(&mut self, code: u32, before: &Menu, after: &Menu) {
         let step = match code {
             key::Next | key::equal | key::Right | key::Down => 1,
             key::Prior | key::minus | key::Left | key::Up => -1,
@@ -239,7 +240,7 @@ impl PageState {
         }
     }
 
-    pub fn apply(&self, menu: &mut MenuProto) {
+    pub fn apply(&self, menu: &mut Menu) {
         menu.page_size = menu.page_size.max(self.capacity);
         if menu.page_no == 0 {
             menu.page_no = self.number;
@@ -252,14 +253,14 @@ impl PageState {
 mod tests {
     use super::*;
 
-    fn menu(labels: &[&str]) -> MenuProto {
+    fn menu(labels: &[&str]) -> Menu {
         let size = labels.len() as i32;
-        MenuProto {
+        Menu {
             page_size: size,
             num_candidates: size,
             candidates: labels
                 .iter()
-                .map(|s| CandidateProto {
+                .map(|s| Candidate {
                     text: (*s).into(),
                     ..Default::default()
                 })

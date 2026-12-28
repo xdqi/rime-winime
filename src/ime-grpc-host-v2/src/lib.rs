@@ -14,4 +14,10 @@ pub mod win_tsf;
 #[cfg(windows)]
 pub mod win_keymap;
 
+#[cfg(windows)]
+pub mod win_model;
+
+#[cfg(windows)]
+pub mod win_backend;
+
 pub mod server;

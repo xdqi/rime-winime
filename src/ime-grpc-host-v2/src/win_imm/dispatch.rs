@@ -2,7 +2,7 @@
 
 use super::messages::{self, KeyBatch};
 use super::{imm_ops, vk_map, ImmRimeAdapter};
-use crate::proto::rime_service_v2::KeyEvent;
+use crate::win_model::KeyEvent;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, SetKeyboardState, ToUnicode, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DOWN,
@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const IPHK_PROCESSBYIME: u32 = 0x00000002;
 
 impl ImmRimeAdapter {
-    pub(super) async fn dispatch_key(&mut self, session_id: usize, key: &KeyEvent) -> bool {
+    pub(super) fn dispatch_key(&mut self, session_id: usize, key: &KeyEvent) -> bool {
         let rime_mod = key.modifier;
         let is_keyup = (rime_mod & (1 << 30)) != 0;
 
@@ -39,16 +39,15 @@ impl ImmRimeAdapter {
             win_mod |= 4;
         }
 
-        self.process_vk(
+        self.dispatch_vk(
             session_id,
             vk_map::rime_to_vk(key.keycode),
             win_mod,
             is_keyup,
         )
-        .await
     }
 
-    pub async fn process_vk(
+    pub(crate) fn dispatch_vk(
         &mut self,
         session_id: usize,
         vk: VIRTUAL_KEY,
@@ -66,7 +65,7 @@ impl ImmRimeAdapter {
         // is gone. With no composition or candidates, the application owns it.
         if vk == VK_BACK
             && imm_ops::get_composition_string(session.himc).is_none()
-            && imm_ops::get_candidate_list(session.himc).is_none()
+            && imm_ops::candidate_menu(session.himc).is_none()
         {
             return false;
         }
@@ -77,7 +76,7 @@ impl ImmRimeAdapter {
             _ => 0,
         };
         let previous_page = if direction != 0 && !is_keyup {
-            imm_ops::get_candidate_list(session.himc)
+            imm_ops::candidate_menu(session.himc)
         } else {
             None
         };
@@ -195,7 +194,7 @@ impl ImmRimeAdapter {
         let handled = accepted || direct_consumed;
         if !is_keyup && handled {
             if let Some(before) = previous_page {
-                let after = imm_ops::get_candidate_list(session.himc);
+                let after = imm_ops::candidate_menu(session.himc);
                 // Arrows can cross a page boundary, but staying on the same
                 // page is not evidence that it is the last page.
                 if matches!(vk, VK_NEXT | VK_PRIOR | VK_OEM_PLUS | VK_OEM_MINUS)

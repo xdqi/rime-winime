@@ -11,7 +11,7 @@ use super::profile::{
 use super::text_store::{TextStoreAcp, TextStoreInner};
 use super::tip_policy::{self, ThreadMode};
 use super::{host_context, tsf_candidates};
-use crate::proto::rime_service_v2::RimeContextProto;
+use crate::win_model::Context;
 use std::sync::Arc;
 use windows::core::Interface;
 use windows::Win32::UI::TextServices::{
@@ -205,7 +205,7 @@ impl TsfSession {
         unsafe { tsf_candidates::snapshot(&self.sta.thread_mgr, Some(&self.doc_mgr)) }
     }
 
-    pub(super) fn get_context(&mut self) -> RimeContextProto {
+    pub(super) fn get_context(&mut self) -> Context {
         self.sta.pump_thread_messages("get_context_pre");
         self.collect_commit(None);
         let s = self.text.snapshot_utf8();
@@ -213,11 +213,11 @@ impl TsfSession {
         if let Some(menu) = &mut menu {
             self.pages.apply(menu);
         }
-        RimeContextProto {
+        Context {
             composition: if s.is_empty() {
                 None
             } else {
-                Some(crate::proto::rime_service_v2::CompositionProto {
+                Some(crate::win_model::Composition {
                     length: s.len() as i32,
                     cursor_pos: s.len() as i32,
                     sel_start: 0,

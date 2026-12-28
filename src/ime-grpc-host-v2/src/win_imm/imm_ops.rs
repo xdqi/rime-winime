@@ -1,4 +1,5 @@
-use crate::proto::rime_service_v2::{CandidateProto, MenuProto};
+pub use crate::backend::windows::get_candidate_list;
+use crate::win_model::{Candidate, Menu};
 use windows::core::{s, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HMODULE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -52,12 +53,7 @@ pub fn imm_process_key(hwnd: HWND, hkl: HKL, vk: u32, lparam: u32) -> u32 {
     unsafe { ImmProcessKey(hwnd, hkl, vk, LPARAM(lparam as isize), u32::MAX) }
 }
 
-pub fn imm_translate_message(
-    hwnd: HWND,
-    message: u32,
-    wparam: usize,
-    lparam: u32,
-) -> bool {
+pub fn imm_translate_message(hwnd: HWND, message: u32, wparam: usize, lparam: u32) -> bool {
     unsafe { ImmTranslateMessage(hwnd, message, WPARAM(wparam), LPARAM(lparam as isize)).as_bool() }
 }
 
@@ -143,7 +139,8 @@ pub fn load_ime_dll(path: PCWSTR) -> Result<ImeFunctions, windows::core::Error> 
                         u32,
                         u32,
                         u32,
-                    ) -> windows::Win32::Foundation::BOOL,
+                    )
+                        -> windows::Win32::Foundation::BOOL,
                 >(ptr)
             }),
             set_active_context: set_active_context_ptr.map(|ptr| {
@@ -152,7 +149,8 @@ pub fn load_ime_dll(path: PCWSTR) -> Result<ImeFunctions, windows::core::Error> 
                     unsafe extern "system" fn(
                         windows::Win32::UI::Input::Ime::HIMC,
                         windows::Win32::Foundation::BOOL,
-                    ) -> windows::Win32::Foundation::BOOL,
+                    )
+                        -> windows::Win32::Foundation::BOOL,
                 >(ptr)
             }),
         })
@@ -268,7 +266,7 @@ pub fn get_result_string(himc: HIMC) -> Option<String> {
     }
 }
 
-pub fn get_candidate_list(himc: HIMC) -> Option<MenuProto> {
+pub(crate) fn candidate_menu(himc: HIMC) -> Option<Menu> {
     let size = unsafe { ImmGetCandidateListW(himc, 0, None, 0) };
     if (size as usize) < std::mem::size_of::<CANDIDATELIST>() {
         return None;
@@ -283,7 +281,7 @@ pub fn get_candidate_list(himc: HIMC) -> Option<MenuProto> {
     decode_candidates(bytes)
 }
 
-fn decode_candidates(bytes: &[u8]) -> Option<MenuProto> {
+fn decode_candidates(bytes: &[u8]) -> Option<Menu> {
     const HEADER: usize = std::mem::offset_of!(CANDIDATELIST, dwOffset) / 4;
     let word = |i: usize| {
         let raw = bytes.get(i * 4..i * 4 + 4)?;
@@ -326,18 +324,22 @@ fn decode_candidates(bytes: &[u8]) -> Option<MenuProto> {
             }
             text.push(ch);
         }
-        candidates.push(CandidateProto {
+        candidates.push(Candidate {
             text: String::from_utf16_lossy(&text),
             ..Default::default()
         });
     }
     let selected = selection.checked_sub(start).unwrap_or(selection);
-    Some(MenuProto {
+    Some(Menu {
         page_size: size.try_into().ok()?,
         page_no: (start / size).try_into().ok()?,
         // A full single-page snapshot alone cannot tell us if more exist.
         is_last_page: end == count && (start != 0 || count < size),
-        highlighted_candidate_index: if selected < candidates.len() { selected as i32 } else { 0 },
+        highlighted_candidate_index: if selected < candidates.len() {
+            selected as i32
+        } else {
+            0
+        },
         num_candidates: candidates.len().try_into().ok()?,
         candidates,
         ..Default::default()

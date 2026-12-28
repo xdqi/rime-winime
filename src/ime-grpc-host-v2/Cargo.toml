@@ -33,6 +33,9 @@ xkeysym = "0.2.1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+futures-channel = "0.3"
+futures-executor = "0.3"
+futures-intrusive = "0.5"
 windows-core = "0.58"
 windows = { version = "0.58", features = [
   "implement",

@@ -1,22 +1,24 @@
 //! A TIP can keep a single composition per thread even after a successful
 //! SetFocus on another document. Own one STA, TIP and document per session.
 //! Only owned requests and results cross the channel, never COM interfaces.
+use futures_channel::oneshot;
+use futures_intrusive::sync::Mutex;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::LazyLock;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use tokio::sync::oneshot;
 
 use super::{diag::tsf_step, registry::TipInfo, Apartment, TsfSession};
-use crate::backend::RimeBackend;
-use crate::proto::rime_service_v2::{KeyEvent, RimeContextProto};
+use crate::win_model::{Context, KeyEvent};
 
 // Each live session owns native resources. Bound the cost of abandoned RPC sessions.
 const MAX_SESSIONS: usize = 32;
 type Job = Box<dyn FnOnce(&mut TsfSession) + Send>;
 
 // Win32 foreground input and the clipboard are shared by all session STAs.
-static DESKTOP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// Fair handoff prevents an idle try_lock from overtaking a waiting STA job.
+static DESKTOP: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new((), true));
 
 struct Worker {
     sender: Option<mpsc::Sender<Job>>,
@@ -67,7 +69,7 @@ impl Worker {
 
         // A TIP timer may restore the clipboard during another session's paste.
         // Never block the STA on a permit that its own queued job can hold.
-        if let Ok(_permit) = DESKTOP.try_lock() {
+        if let Some(_permit) = DESKTOP.try_lock() {
             sta.pump_thread_messages("idle");
         } else {
             // A peer can be waiting on a synchronous window message. Service
@@ -149,9 +151,8 @@ impl TsfRimeAdapter {
     }
 }
 
-#[tonic::async_trait]
-impl RimeBackend for TsfRimeAdapter {
-    async fn open_session(&mut self) -> Option<usize> {
+impl TsfRimeAdapter {
+    pub(crate) async fn open_async(&mut self) -> Option<usize> {
         if self.sessions.len() >= MAX_SESSIONS {
             tracing::warn!("TSF session limit reached");
             return None;
@@ -181,13 +182,13 @@ impl RimeBackend for TsfRimeAdapter {
         Some(id)
     }
 
-    async fn destroy_session(&mut self, id: usize) {
+    pub(crate) async fn close_async(&mut self, id: usize) {
         // Dropping the worker joins its STA after a final message pump.
         let _permit = DESKTOP.lock().await;
         self.sessions.remove(&id);
     }
 
-    async fn process_key(&mut self, id: usize, key: &KeyEvent) -> bool {
+    pub(crate) async fn key_async(&mut self, id: usize, key: &KeyEvent) -> bool {
         let Some(worker) = self.sessions.get(&id) else {
             return false;
         };
@@ -202,9 +203,9 @@ impl RimeBackend for TsfRimeAdapter {
             .unwrap_or(false)
     }
 
-    async fn get_context(&mut self, id: usize) -> RimeContextProto {
+    pub(crate) async fn context_async(&mut self, id: usize) -> Context {
         let Some(worker) = self.sessions.get(&id) else {
-            return RimeContextProto::default();
+            return Context::default();
         };
         worker
             .call(TsfSession::get_context)
@@ -212,7 +213,7 @@ impl RimeBackend for TsfRimeAdapter {
             .unwrap_or_default()
     }
 
-    async fn get_commit(&mut self, id: usize) -> Option<String> {
+    pub(crate) async fn take_commit_async(&mut self, id: usize) -> Option<String> {
         self.sessions
             .get(&id)?
             .call(|s| {
@@ -222,7 +223,7 @@ impl RimeBackend for TsfRimeAdapter {
             .await?
     }
 
-    async fn select_candidate(&mut self, id: usize, index: usize) -> bool {
+    pub(crate) async fn select_async(&mut self, id: usize, index: usize) -> bool {
         let Some(worker) = self.sessions.get(&id) else {
             return false;
         };
@@ -236,6 +237,8 @@ impl RimeBackend for TsfRimeAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::RimeBackend;
+    use crate::proto::rime_service_v2::KeyEvent;
 
     #[tokio::test]
     async fn cancelled_waiter_does_not_release_the_desktop_before_its_job() {
@@ -256,7 +259,7 @@ mod tests {
             _ = std::future::ready(()) => {}
         }
         let job = rx_a.try_recv().unwrap();
-        assert!(DESKTOP.try_lock().is_err(), "idle pump must defer");
+        assert!(DESKTOP.try_lock().is_none(), "idle pump must defer");
         let mut next = Box::pin(b.call(|_| ()));
         tokio::select! {
             biased;
@@ -265,6 +268,10 @@ mod tests {
         }
         assert!(matches!(rx_b.try_recv(), Err(mpsc::TryRecvError::Empty)));
         drop(job);
+        assert!(
+            DESKTOP.try_lock().is_none(),
+            "an idle pump must not overtake the queued waiter"
+        );
         tokio::select! {
             biased;
             _ = &mut next => panic!("job completed without an STA"),

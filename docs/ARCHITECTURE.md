@@ -35,11 +35,13 @@ The processor disconnects notifiers, unregisters the state and destroys its sess
 
 [The server](../src/ime-grpc-host-v2/src/server.rs) runs on Tokio's current-thread runtime. Each RPC holds the backend mutex while awaiting one [RimeBackend](../src/ime-grpc-host-v2/src/backend/mod.rs) method. This does not lock a whole sequence of RPCs or stop native work when an RPC is cancelled.
 
+The [Windows RPC adapter](../src/ime-grpc-host-v2/src/backend/windows.rs) translates between generated v2 messages and [owned Windows values](../src/ime-grpc-host-v2/src/win_model.rs). [WindowsBackend](../src/ime-grpc-host-v2/src/win_backend.rs) provides six blocking operations for an owner thread. IMM executes directly. For TSF the executable awaits the STA replies instead of blocking the reactor; a synchronous caller waits for those same jobs without a Tokio runtime. Neither path creates a second session table.
+
 ### IMM
 
 The executable calls the adapter directly, not through `channel_adapter.rs`. The DLL entry points are cached process-wide. Each [session](../src/ime-grpc-host-v2/src/win_imm/session.rs) normally uses a message-only window; `--show-window` opts into a top-level window with an EDIT target when available. The adapter switches the active context and filters queued messages by session window.
 
-`process_key` maps keysyms and modifiers. `process_vk` sends the window message, runs the IMM translation path, pumps messages, then calls the IME's direct `ImeProcessKey` and, if consumed, `ImeToAsciiEx`. A key-down also sends a window key-up. Within a batch, result text takes precedence over character messages. The adapter does not synthesize Chinese punctuation. Context and commit reads can harvest more messages.
+[Key dispatch](../src/ime-grpc-host-v2/src/win_imm/dispatch.rs) maps keysyms and modifiers. `dispatch_vk` sends the window message, runs the IMM translation path, pumps messages, then calls the IME's direct `ImeProcessKey` and, if consumed, `ImeToAsciiEx`. A key-down also sends a window key-up. Within a batch, result text takes precedence over character messages. The adapter does not synthesize Chinese punctuation. Context and commit reads can harvest more messages.
 
 Candidate confirmation verifies the native highlight and visible list before Space. Return is only used for a consumed Space that left the composition and menu unchanged. A partial selection can succeed without final text.
 
@@ -53,4 +55,4 @@ The host [tests keys](../src/ime-grpc-host-v2/src/win_tsf/session/keystroke.rs) 
 
 [TextStore](../src/ime-grpc-host-v2/src/win_tsf/text_store.rs) output is authoritative. Some TIPs paste into the [focused EDIT](../src/ime-grpc-host-v2/src/win_tsf/text_store/editor.rs) instead. The host prepares that editor before a tested key-down during composition and accepts only text from that handled key after composition ends. It never reads the clipboard directly. See [headless and visible editor requirements](TSF_SOGOU_1611.md#multiline-input).
 
-The process-wide desktop permit travels with a queued job even when its RPC waiter is cancelled. Document creation and destruction also pump messages and need exclusion. While another job holds the permit, idle STAs service synchronous sends without dispatching queued timers that could restore the clipboard mid-paste. This lock does not protect other processes.
+The process-wide desktop permit travels with a queued job even when its RPC waiter is cancelled. A fair handoff prevents idle pumps from overtaking an already waiting job. Document creation and destruction also pump messages and need exclusion. While another job holds the permit, idle STAs service synchronous sends without dispatching queued timers that could restore the clipboard mid-paste. This lock does not protect other processes.

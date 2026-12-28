@@ -1,11 +1,11 @@
-use crate::proto::rime_service_v2::MenuProto;
+use crate::win_model::Menu;
 use std::sync::Once;
 use windows::core::w;
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::Ime::{ImmAssociateContextEx, IACE_DEFAULT};
 use windows::Win32::UI::Input::Ime::{
     ImmAssociateContext, ImmCreateContext, ImmDestroyContext, HIMC,
 };
+use windows::Win32::UI::Input::Ime::{ImmAssociateContextEx, IACE_DEFAULT};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetForegroundWindow,
@@ -46,7 +46,7 @@ pub(super) struct PageState {
 }
 
 impl PageState {
-    pub(super) fn navigate(&mut self, before: &MenuProto, after: Option<&MenuProto>, delta: i32) {
+    pub(super) fn navigate(&mut self, before: &Menu, after: Option<&Menu>, delta: i32) {
         let Some(after) = after else {
             *self = Self::default();
             return;
@@ -67,7 +67,7 @@ impl PageState {
         }
     }
 
-    pub(super) fn apply(&self, menu: &mut MenuProto) {
+    pub(super) fn apply(&self, menu: &mut Menu) {
         if menu.page_no == 0 {
             menu.page_no = self.number;
             menu.is_last_page |= self.last == Some(self.number);
@@ -125,10 +125,7 @@ impl WinImmSession {
             ) {
                 Ok(hwnd) => hwnd,
                 Err(err) => {
-                    tracing::error!(
-                        "WinImmSession::create: CreateWindowExW failed: {:?}",
-                        err
-                    );
+                    tracing::error!("WinImmSession::create: CreateWindowExW failed: {:?}", err);
                     return Err(err);
                 }
             };

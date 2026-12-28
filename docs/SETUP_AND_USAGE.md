@@ -639,6 +639,17 @@ IME_PATH='C:\windows\system32\QQPinyin.ime' cargo test-win32 --locked --test tes
 
 `test_basic_nihao_commit` and `test_grpc_nihao_commit` check each key-down on the same type of Pinyin fixture. Both read the commit before the context without a delay. Letters must be accepted and leave nonempty preedit without committing; Space must be accepted, commit exactly `你好` and clear the preedit. A second read must be empty. The ignored `probe_*` cases preserve the historical extra raw key-up and delay for diagnosis only. Compare `probe_basic_nihao_commit` on a fresh copy of the same fixture to investigate release handling. The Windows version probe is also ignored and is not conversion evidence.
 
+### Direct Windows backend tests
+
+The [blocking tests](../src/ime-grpc-host-v2/tests/test_windows_backend.rs) exercise all six operations without an RPC server or Tokio runtime. Use the same isolated runner and a fresh prefix overlay per invocation. `blocking_imm_sessions` also supports x64 Sogou 16.3 IMM. `blocking_tsf_sessions` expects the Sogou 16.11 x64 TIP, not an IMM DLL.
+
+```bash
+IME_PATH='C:\windows\system32\QQPinyin.ime' cargo test-win32 --locked --test test_windows_backend -- --ignored --exact blocking_imm_sessions
+IME_PATH='C:\windows\system32\SogouTSF.ime' cargo test-win64 --locked --test test_windows_backend -- --ignored --exact blocking_tsf_sessions
+```
+
+Session A selects `你好` at index 0 after an out-of-range selection fails. Closing A and opening C must not disturb B's `shijie`. Space on B must produce `世界` once, with no text on C.
+
 ---
 
 ## Troubleshooting

@@ -8,9 +8,9 @@ pub mod session;
 pub mod thread_pump;
 pub mod vk_map;
 
-use crate::backend::RimeBackend;
-use crate::proto::rime_service_v2::{KeyEvent, RimeContextProto};
+use crate::win_backend::WindowsBackend;
 use crate::win_imm::imm_ops::ImeFunctions;
+use crate::win_model::{Context, KeyEvent};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{BOOL, LPARAM, WPARAM};
@@ -19,7 +19,7 @@ use windows::Win32::UI::Input::Ime::{
 };
 use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 
-/// The Win32 adapter that implements the RimeBackend trait.
+/// Owner of the IMM engine and its active input context.
 pub struct ImmRimeAdapter {
     ime_functions: Option<ImeFunctions>,
     sessions: HashMap<usize, session::WinImmSession>,
@@ -175,9 +175,8 @@ impl Drop for ImmRimeAdapter {
     }
 }
 
-#[tonic::async_trait]
-impl RimeBackend for ImmRimeAdapter {
-    async fn open_session(&mut self) -> Option<usize> {
+impl WindowsBackend for ImmRimeAdapter {
+    fn open(&mut self) -> Option<usize> {
         // Never recycle a handle: a late RPC for a closed session must not reach
         // another client, even when a lower-numbered session was closed first.
         let id = self.last_session_id.checked_add(1)?;
@@ -195,7 +194,7 @@ impl RimeBackend for ImmRimeAdapter {
         }
     }
 
-    async fn destroy_session(&mut self, session_id: usize) {
+    fn close(&mut self, session_id: usize) {
         if self.active_session == Some(session_id) {
             self.set_active_session(None);
         }
@@ -209,27 +208,27 @@ impl RimeBackend for ImmRimeAdapter {
         }
     }
 
-    async fn process_key(&mut self, session_id: usize, key: &KeyEvent) -> bool {
-        self.dispatch_key(session_id, key).await
+    fn key(&mut self, session_id: usize, key: &KeyEvent) -> bool {
+        self.dispatch_key(session_id, key)
     }
 
-    async fn get_context(&mut self, session_id: usize) -> RimeContextProto {
+    fn context(&mut self, session_id: usize) -> Context {
         if let Some(session) = self.sessions.get_mut(&session_id) {
             messages::harvest_window_messages(session, "get_context");
             let comp_str = crate::win_imm::imm_ops::get_composition_string(session.himc);
-            let mut menu_proto = imm_ops::get_candidate_list(session.himc);
-            if let Some(menu) = &mut menu_proto {
+            let mut menu = imm_ops::candidate_menu(session.himc);
+            if let Some(menu) = &mut menu {
                 session.pages.apply(menu);
             }
 
-            let mut context = RimeContextProto {
+            let mut context = Context {
                 composition: None,
-                menu: menu_proto,
+                menu,
                 commit_text_preview: String::new(),
             };
 
             if let Some(comp_data) = comp_str {
-                context.composition = Some(crate::proto::rime_service_v2::CompositionProto {
+                context.composition = Some(crate::win_model::Composition {
                     length: comp_data.text.len() as i32,
                     cursor_pos: comp_data.cursor_pos,
                     sel_start: comp_data.sel_start,
@@ -241,21 +240,21 @@ impl RimeBackend for ImmRimeAdapter {
             return context;
         }
 
-        RimeContextProto {
+        Context {
             composition: None,
             menu: None,
             commit_text_preview: String::new(),
         }
     }
 
-    async fn get_commit(&mut self, session_id: usize) -> Option<String> {
+    fn take_commit(&mut self, session_id: usize) -> Option<String> {
         self.sessions.get_mut(&session_id).and_then(|session| {
             messages::harvest_window_messages(session, "get_commit");
             session.pending_commit.take()
         })
     }
 
-    async fn select_candidate(&mut self, session_id: usize, index: usize) -> bool {
-        self.select_on_page(session_id, index).await
+    fn select(&mut self, session_id: usize, index: usize) -> bool {
+        self.select_on_page(session_id, index)
     }
 }

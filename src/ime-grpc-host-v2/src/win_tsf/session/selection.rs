@@ -1,7 +1,7 @@
 //! Confirm a candidate on the observed page using one native selection path.
 
 use super::TsfSession;
-use crate::proto::rime_service_v2::KeyEvent;
+use crate::win_model::KeyEvent;
 use crate::win_tsf::{tip_policy, tsf_candidates};
 use windows::core::Interface;
 use xkeysym::key;

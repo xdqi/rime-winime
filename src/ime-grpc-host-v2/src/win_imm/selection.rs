@@ -6,12 +6,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 impl ImmRimeAdapter {
-    pub(super) async fn select_on_page(&mut self, session_id: usize, index: usize) -> bool {
+    pub(super) fn select_on_page(&mut self, session_id: usize, index: usize) -> bool {
         let Some(session) = self.active_session_mut(session_id) else {
             return false;
         };
         messages::harvest_window_messages(session, "before_selection");
-        let Some(mut menu) = imm_ops::get_candidate_list(session.himc) else {
+        let Some(mut menu) = imm_ops::candidate_menu(session.himc) else {
             return false;
         };
         if index >= menu.candidates.len() || session.pending_commit.is_some() {
@@ -31,9 +31,9 @@ impl ImmRimeAdapter {
                 (VK_LEFT, VK_UP, -1)
             };
             for arrow in [horizontal, vertical] {
-                self.process_vk(session_id, arrow, 0, false).await;
+                self.dispatch_vk(session_id, arrow, 0, false);
                 let session = &self.sessions[&session_id];
-                let Some(next) = imm_ops::get_candidate_list(session.himc) else {
+                let Some(next) = imm_ops::candidate_menu(session.himc) else {
                     return false;
                 };
                 if next.candidates != menu.candidates || session.pending_commit.is_some() {
@@ -51,13 +51,13 @@ impl ImmRimeAdapter {
 
         let before =
             imm_ops::get_composition_string(self.sessions[&session_id].himc).map(|c| c.text);
-        let accepted = self.process_vk(session_id, VK_SPACE, 0, false).await;
+        let accepted = self.dispatch_vk(session_id, VK_SPACE, 0, false);
         let session = &self.sessions[&session_id];
         if session.pending_commit.is_some() {
             return true;
         }
         let after = imm_ops::get_composition_string(session.himc).map(|c| c.text);
-        let remaining = imm_ops::get_candidate_list(session.himc);
+        let remaining = imm_ops::candidate_menu(session.himc);
         if !accepted || after.is_none() {
             // A dismissed list is not proof of a commit (nor is stale GCS_RESULTSTR).
             return false;
@@ -68,7 +68,7 @@ impl ImmRimeAdapter {
         }
         // Two-stage confirmation: Space was consumed but left exactly the
         // same composition, candidates and selected item in place.
-        self.process_vk(session_id, VK_RETURN, 0, false).await;
+        self.dispatch_vk(session_id, VK_RETURN, 0, false);
         self.sessions[&session_id].pending_commit.is_some()
     }
 }

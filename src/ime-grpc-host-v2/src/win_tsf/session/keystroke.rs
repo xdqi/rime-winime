@@ -1,8 +1,8 @@
 //! Test and dispatch keys on the session STA, then collect this key's edits.
 
 use super::TsfSession;
-use crate::proto::rime_service_v2::KeyEvent;
 use crate::win_keymap;
+use crate::win_model::KeyEvent;
 use crate::win_tsf::{apartment::Apartment, diag::tsf_step};
 use windows::core::Interface;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
