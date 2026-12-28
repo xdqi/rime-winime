@@ -718,6 +718,17 @@ IME_PATH='C:\windows\system32\QQPinyin.ime' cargo test-win32 --locked --test tes
 
 `test_basic_nihao_commit` and `test_grpc_nihao_commit` check each key-down on the same type of Pinyin fixture. Both read the commit before the context without a delay. Letters must be accepted and leave nonempty preedit without committing; Space must be accepted, commit exactly `你好` and clear the preedit. A second read must be empty. The ignored `probe_*` cases preserve the historical extra raw key-up and delay for diagnosis only. Compare `probe_basic_nihao_commit` on a fresh copy of the same fixture to investigate release handling. The Windows version probe is also ignored and is not conversion evidence.
 
+To verify [requested releases](GRPC_PROTOCOL.md#processkey), rebuild the client and the service (including the PE and the Linux launcher for Winelib). In a fresh isolated fixture with `GRPC_SERVER_ADDR` set as above, choose **one** matching test per process:
+
+```bash
+# Sogou 16.11 TSF
+cargo test --locked --test test_grpc_punctuation -- --ignored --exact tsf_requests_the_real_backspace_release
+# QQ or Sogou IMM
+cargo test --locked --test test_grpc_punctuation -- --ignored --exact imm_does_not_request_a_second_release
+```
+
+Each types `ni` and taps Backspace three times. Only TSF should request releases after the first two presses. Both should reject the third press. The original down-only editing test still exercises a different sequence. A mixed-version client/server or Winelib/PE pair does not enable the new behavior.
+
 ### Direct Windows backend tests
 
 The [blocking tests](../src/ime-grpc-host-v2/tests/test_windows_backend.rs) exercise all six operations without an RPC server or Tokio runtime. Use the same isolated runner and a fresh prefix overlay per invocation. `blocking_imm_sessions` also supports x64 Sogou 16.3 IMM. `blocking_tsf_sessions` expects the Sogou 16.11 x64 TIP, not an IMM DLL.

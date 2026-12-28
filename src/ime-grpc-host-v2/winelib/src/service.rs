@@ -25,7 +25,11 @@ impl Service {
         match rx.await.map_err(|_| unavailable())?.accept() {
             Ok(reply) => Ok(reply),
             Err(abi::UNKNOWN_SESSION) => match cmd {
-                Command::Key(..) | Command::Select(..) => Ok(Reply::Flag(false)),
+                Command::Key(..) => Ok(Reply::Key {
+                    accepted: false,
+                    request_release: false,
+                }),
+                Command::Select(..) => Ok(Reply::Flag(false)),
                 Command::Close(_) => Ok(Reply::Flag(true)),
                 Command::Commit(_) => Ok(Reply::Snapshot(Owned::Commit(None))),
                 Command::Context(_) => Ok(Reply::Snapshot(Owned::Context(Default::default()))),
@@ -70,12 +74,19 @@ impl RimeService for Service {
         let key = req
             .key_event
             .ok_or_else(|| Status::invalid_argument("Missing key_event"))?;
-        let accepted = self
-            .flag(Command::Key(id(&req.session_id), (&key).into()))
-            .await?;
+        let Reply::Key {
+            accepted,
+            request_release,
+        } = self
+            .call(Command::Key(id(&req.session_id), (&key).into()))
+            .await?
+        else {
+            return Err(unexpected());
+        };
         Ok(Response::new(ProcessKeyResponse {
             session_id: req.session_id,
             accepted,
+            request_release,
         }))
     }
 

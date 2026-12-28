@@ -20,6 +20,11 @@ pub trait RimeBackend: Send + Sync {
     /// Process a key event, returning true if consumed (accepted).
     async fn process_key(&mut self, session_id: usize, key: &KeyEvent) -> bool;
 
+    /// Called only for an accepted key. Most backends pair presses internally.
+    fn request_release(&self, _key: &KeyEvent) -> bool {
+        false
+    }
+
     /// Get the current context (composition, menu, pending commit text).
     async fn get_context(&mut self, session_id: usize) -> RimeContextProto;
 

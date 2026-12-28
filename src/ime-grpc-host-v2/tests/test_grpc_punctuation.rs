@@ -18,6 +18,7 @@ struct Session {
 #[derive(Debug)]
 struct Step {
     accepted: bool,
+    request_release: bool,
     commit: Option<String>,
     preedit: String,
 }
@@ -57,7 +58,7 @@ impl Session {
     }
 
     async fn press(&mut self, keycode: u32, modifier: u32) -> Step {
-        let accepted = self
+        let response = self
             .client
             .process_key(ProcessKeyRequest {
                 session_id: self.id.clone(),
@@ -65,8 +66,8 @@ impl Session {
             })
             .await
             .expect("ProcessKey failed")
-            .into_inner()
-            .accepted;
+            .into_inner();
+        assert_eq!(response.session_id, self.id);
         // Match RemoteProcessor even on rejection: GetContext can pump more
         // messages, so reading it first could hide a late commit.
         let commit = self.commit().await;
@@ -84,7 +85,8 @@ impl Session {
             .map(|c| c.preedit)
             .unwrap_or_default();
         Step {
-            accepted,
+            accepted: response.accepted,
+            request_release: response.request_release,
             commit,
             preedit,
         }
@@ -129,6 +131,42 @@ async fn test_editing_keys_do_not_replay_commits() {
         assert_eq!(step.preedit, preedit);
     }
     session.close().await;
+}
+
+// The existing editing regression above deliberately remains down-only.
+// These are distinct taps, not a held key or a synthetic up after each repeat.
+async fn backspace_taps(expect_release: bool) {
+    let mut session = Session::open().await;
+    for k in [key::n, key::i] {
+        let step = session.press(k, 0).await;
+        assert!(step.accepted && !step.request_release && step.commit.is_none());
+    }
+    for (consumed, preedit) in [(true, "n"), (true, ""), (false, "")] {
+        let step = session.press(key::BackSpace, 0).await;
+        assert_eq!(step.accepted, consumed);
+        assert_eq!(step.request_release, consumed && expect_release);
+        assert_eq!(step.preedit, preedit);
+        assert_eq!(step.commit, None);
+        if step.request_release {
+            let up = session.press(key::BackSpace, 1 << 30).await;
+            assert!(!up.request_release);
+            assert_eq!(up.commit, None);
+            assert_eq!(up.preedit, preedit);
+        }
+    }
+    session.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Sogou 16.11 TSF"]
+async fn tsf_requests_the_real_backspace_release() {
+    backspace_taps(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated Sogou or QQ IMM"]
+async fn imm_does_not_request_a_second_release() {
+    backspace_taps(false).await;
 }
 
 #[tokio::test]

@@ -268,13 +268,19 @@ fn dispatch(
         return Err(abi::UNACKED);
     }
     match op {
-        abi::KEY => Ok(backend.key(
-            id,
-            &win_model::KeyEvent {
+        abi::KEY => {
+            let key = win_model::KeyEvent {
                 keycode: arg,
                 modifier: mask,
-            },
-        ) as i64),
+            };
+            Ok(if !backend.key(id, &key) {
+                0
+            } else if backend.wants_key_up(&key) {
+                abi::ACCEPTED_WITH_RELEASE
+            } else {
+                1
+            })
+        }
         abi::SELECT => Ok(backend.select(id, arg as usize) as i64),
         abi::CLOSE => {
             backend.close(id);
@@ -319,7 +325,15 @@ macro_rules! exports {
             observe: Option<abi::Observe>,
             cookie: *mut c_void,
         ) -> i64 {
-            guarded(|state| dispatch(state, op, id, arg, mask, observe, cookie))
+            let status = guarded(|state| dispatch(state, op, id, arg, mask, observe, cookie));
+            // Legacy callers only understand a boolean key result. Do not
+            // collapse a matching numeric Open ID or any negative status.
+            if op == abi::KEY && status == abi::ACCEPTED_WITH_RELEASE { 1 } else { status }
+        }
+
+        #[no_mangle]
+        pub extern $cc fn ime_key_v1(id: u64, keycode: u32, mask: u32) -> i64 {
+            guarded(|state| dispatch(state, abi::KEY, id, keycode, mask, None, std::ptr::null_mut()))
         }
     };
 }
@@ -330,3 +344,4 @@ exports!("win64");
 const _: abi::Abi = ime_abi_v1;
 const _: abi::Start = ime_start_v1;
 const _: abi::Call = ime_call_v1;
+const _: abi::Key = ime_key_v1;

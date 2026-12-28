@@ -168,6 +168,7 @@ async fn invalid_sessions_keep_v2_defaults_without_id_aliases() {
         .into_inner();
     assert_eq!(key.session_id, session_id);
     assert!(!key.accepted);
+    assert!(!key.request_release);
     let context = service
         .get_context(Request::new(GetContextRequest {
             session_id: session_id.clone(),
@@ -205,6 +206,35 @@ async fn invalid_sessions_keep_v2_defaults_without_id_aliases() {
             .into_inner()
             .success
     );
+    queue.close();
+    worker.join().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn key_reply_forwards_the_owner_release_decision() {
+    let (queue, jobs) = Queue::new();
+    let service = Service(queue.clone());
+    let worker = std::thread::spawn(move || {
+        drive(jobs, |cmd, _| {
+            let Command::Key(1, _) = cmd else {
+                panic!("unexpected job")
+            };
+            Ok(Reply::Key {
+                accepted: true,
+                request_release: true,
+            })
+        })
+    });
+    let reply = service
+        .process_key(Request::new(ProcessKeyRequest {
+            session_id: "01".into(),
+            key_event: Some(Default::default()),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(reply.session_id, "01");
+    assert!(reply.accepted && reply.request_release);
     queue.close();
     worker.join().unwrap().unwrap();
 }

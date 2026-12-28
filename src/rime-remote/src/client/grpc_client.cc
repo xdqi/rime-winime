@@ -164,6 +164,12 @@ void GrpcImeClientV2::DestroySession(uintptr_t session_id) {
 }
 
 bool GrpcImeClientV2::ProcessKey(uintptr_t session_id, int keycode, int mask) {
+  return ProcessKey(session_id, keycode, mask, nullptr);
+}
+
+bool GrpcImeClientV2::ProcessKey(uintptr_t session_id, int keycode, int mask,
+                                  bool* request_release) {
+  if (request_release) *request_release = false;
   std::string my_session = FindSession(session_id);
   if (my_session.empty()) {
     return false;
@@ -182,6 +188,8 @@ bool GrpcImeClientV2::ProcessKey(uintptr_t session_id, int keycode, int mask) {
   Status status = Call(&RimeService::Stub::ProcessKey, &context, req, &resp);
 
   if (status.ok()) {
+    if (request_release && resp.accepted() && resp.session_id() == my_session)
+      *request_release = resp.request_release();
     return resp.accepted();
   }
   return false;

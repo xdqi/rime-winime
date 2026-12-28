@@ -51,6 +51,7 @@ impl RimeService for RimeServerImpl {
             Ok(Response::new(ProcessKeyResponse {
                 session_id: req.session_id,
                 accepted,
+                request_release: accepted && backend.request_release(&key_event),
             }))
         } else {
             Err(Status::invalid_argument("Missing key_event"))

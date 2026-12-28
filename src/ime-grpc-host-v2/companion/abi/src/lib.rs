@@ -22,6 +22,10 @@ pub const COMMIT: u32 = 5;
 pub const CLOSE: u32 = 6;
 pub const STOP: u32 = 7;
 
+// Optional ime_key_v1 returns 0, 1 or accepted | request_release. The
+// original ime_call_v1(KEY, ...) always retains its boolean result.
+pub const ACCEPTED_WITH_RELEASE: i64 = 3;
+
 pub const INVALID: i32 = -1;
 pub const FAILED: i32 = -2;
 pub const TERMINAL: i32 = -3;
@@ -157,6 +161,7 @@ macro_rules! signatures {
     ($abi:literal) => {
         pub type Abi = unsafe extern $abi fn() -> u64;
         pub type Start = unsafe extern $abi fn(*const Options) -> i32;
+        pub type Key = unsafe extern $abi fn(u64, u32, u32) -> i64;
         pub type Observe = unsafe extern $abi fn(*mut c_void, *const Snapshot) -> i32;
         pub type Call = unsafe extern $abi fn(u32, u64, u32, u32, Option<Observe>, *mut c_void) -> i64;
     };

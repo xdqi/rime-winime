@@ -1,5 +1,6 @@
 // No live server or IME is needed. Keep gRPC headers before Rime's glog headers.
 #include "client/grpc_client.h"
+#include "pending_releases.h"
 #include "remote_config.h"
 #include "remote_context.h"
 
@@ -11,6 +12,29 @@ namespace {
 
 void Check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+void TestReleasePairing() {
+    using namespace rime;
+    PendingReleases a, b;
+    const int key = 0xff08;
+    a.Press(key, 0, true);
+    a.Press(key, kControlMask, false);  // Repeat while Ctrl is held.
+    a.Press('x', kShiftMask, true);
+    Check(!b.Take(key), "no release in a peer session");
+    Check(a.Take(key) == kReleaseMask && !a.Take(key), "one up for the original chord");
+    Check(a.Take('x') == (kReleaseMask | kShiftMask), "independent overlapping key");
+
+    a.Press(key, 0, true);
+    a.Interrupt();
+    Check(a.Take(key) == kReleaseMask, "matching up after focus returned");
+    a.Press(key, 0, true);
+    a.Interrupt();
+    a.Press(key, kControlMask, false);
+    Check(!a.Take(key), "a shortcut must not inherit a lost release");
+    a.Press(key, 0, true);
+    a.Clear();
+    Check(!a.Take(key), "no release after cancellation");
 }
 
 void TestConfig() {
@@ -97,6 +121,7 @@ void TestSnapshot() {
 }  // namespace
 
 int main() try {
+    TestReleasePairing();
     TestConfig();
     TestSnapshot();
     return 0;

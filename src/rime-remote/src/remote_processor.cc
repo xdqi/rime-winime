@@ -48,12 +48,20 @@ RemoteProcessor::RemoteProcessor(const Ticket& ticket)
       [this](Context* ctx) { OnSelect(ctx); });
   update_connection_ = ctx->update_notifier().connect(
       [this](Context* ctx) { OnUpdate(ctx); });
+  // ascii_composer can intercept both the switch and subsequent events. Do
+  // not carry a pending up across a round trip through ASCII mode.
+  option_connection_ = ctx->option_update_notifier().connect(
+      [this](Context* ctx, const std::string& name) {
+        if (name == "ascii_mode" && ctx->get_option(name))
+          pending_releases_.Clear();
+      });
   ascii_was_on_ = ctx->get_option("ascii_mode");
 }
 
 RemoteProcessor::~RemoteProcessor() {
   select_connection_.disconnect();
   update_connection_.disconnect();
+  option_connection_.disconnect();
   RemoteStateRegistry::instance().Unregister(engine_);
   if (state_->grpc_session_open && state_->client) {
     state_->client->DestroySession(state_->session_id);
@@ -75,6 +83,7 @@ ProcessResult RemoteProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
 
   // Detect ascii_mode toggle (e.g. Shift tap via ascii_composer).
   if (ascii_now != ascii_was_on_) {
+    pending_releases_.Clear();
     if (ascii_now && state_->has_context()) {
       HandleAsciiModeToggle(keycode);
     }
@@ -85,9 +94,14 @@ ProcessResult RemoteProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
     return kAccepted;
   }
 
-  // Key release — skip RPC round-trip.
-  if (key_event.release())
+  // Repeat downs share one physical release. Complete the original chord,
+  // even if a modifier was pressed later. Retire before the RPC: no retries.
+  if (key_event.release()) {
+    if (auto mask = pending_releases_.Take(keycode))
+      state_->client->ProcessKey(state_->session_id, keycode, *mask);
+    // This notification does not consume the frontend's release event.
     return kNoop;
+  }
 
   // Modifier-only keys — don't forward to gRPC.
   if (IsModifierOnlyKey(keycode))
@@ -105,8 +119,10 @@ ProcessResult RemoteProcessor::ProcessKeyEvent(const KeyEvent& key_event) {
     old_preedit = state_->context().preedit;
   }
 
+  bool request_release = false;
   bool accepted = state_->client->ProcessKey(
-      state_->session_id, keycode, mask);
+      state_->session_id, keycode, mask, &request_release);
+  pending_releases_.Press(keycode, mask, request_release);
 
   LOG(INFO) << "[remote] ProcessKey(key=" << keycode
             << ", mask=" << mask << ") -> " << accepted;
@@ -160,9 +176,15 @@ void RemoteProcessor::OnSelect(Context* ctx) {
 }
 
 void RemoteProcessor::OnUpdate(Context* ctx) {
-  if (rendering_ || ctx->IsComposing() || !state_->grpc_session_open ||
-      !state_->has_context())
+  // An update on an already empty context (e.g. a change of focus) is
+  // not cancellation of a composition or evidence that a key was released.
+  if (rendering_ || ctx->IsComposing() || !state_->grpc_session_open)
     return;
+  if (!state_->has_context()) {
+    pending_releases_.Interrupt();
+    return;
+  }
+  pending_releases_.Clear();
 
   // An external Clear (including focus loss or a local commit) has already
   // finalized the frontend. Cancel the IME rather than replay its old input.

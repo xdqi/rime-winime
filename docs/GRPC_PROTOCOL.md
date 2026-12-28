@@ -61,6 +61,11 @@ Sends a key event to the IME for processing.
 | **Response** | | |
 | `session_id` | `string` | Echo of the session ID. |
 | `accepted` | `bool` | `true` if the IME consumed the key; `false` if the key should be passed through. |
+| `request_release` | `bool` | Field 3. An accepted press requests one notification of its actual release. Absent means `false`. |
+
+Track a request only after an OK response matching the session and an accepted down. Repeated downs share one pending release per session and keysym. On the actual up, retire the request **before** sending `ProcessKey` with the original press modifiers plus the release bit. A later modifier must not turn the end of a plain press into a different shortcut. Do not synthesize, retry, forward an unmatched up or send one to another session.
+
+This notification ends a held key, not a second edit: the plugin lets the frontend continue processing the up, without polling for another result. `TestKeyUp` can have an effect even if `accepted` is false. Currently only TSF requests this for accepted Backspace with modifier zero; IMM already sends window key-ups and native Rime does not opt in. Old clients ignore field 3 and old hosts omit it. Such pairs retain their previous behavior, including the known TSF Backspace limitation.
 
 **Key event encoding:**
 - `keycode` uses Rime/XKB keysym values (NOT Win32 VK codes)

@@ -18,8 +18,15 @@ impl WindowsBackend for Fixture {
         None
     }
     fn close(&mut self, _: usize) {}
-    fn key(&mut self, _: usize, _: &win_model::KeyEvent) -> bool {
-        panic!("simulated engine failure")
+    fn key(&mut self, _: usize, key: &win_model::KeyEvent) -> bool {
+        match key.keycode {
+            0 => panic!("simulated engine failure"),
+            xkeysym::key::BackSpace => key.modifier == 0,
+            _ => true,
+        }
+    }
+    fn wants_key_up(&self, key: &win_model::KeyEvent) -> bool {
+        key.keycode == xkeysym::key::BackSpace
     }
     fn select(&mut self, _: usize, _: usize) -> bool {
         false
@@ -102,6 +109,15 @@ fn owner_reentry_delivery_and_terminal_failure() {
         scalar(abi::KEY, 0x1_0000_0001),
         i64::from(abi::UNKNOWN_SESSION)
     );
+    let back = xkeysym::key::BackSpace;
+    assert_eq!(ime_key_v1(1, back, 0), abi::ACCEPTED_WITH_RELEASE);
+    assert_eq!(ime_key_v1(1, back, 1 << 30), 0);
+    assert_eq!(ime_key_v1(1, xkeysym::key::n, 0), 1);
+    assert_eq!(ime_key_v1(0, back, 0), i64::from(abi::UNKNOWN_SESSION));
+    assert_eq!(
+        unsafe { ime_call_v1(abi::KEY, 1, back, 0, None, ptr::null_mut()) },
+        1
+    );
     let mut result = Record::default();
     let read = |recording: &mut Record| unsafe {
         ime_call_v1(
@@ -117,6 +133,7 @@ fn owner_reentry_delivery_and_terminal_failure() {
     assert_eq!(result.reentry, i64::from(abi::BUSY));
     assert_eq!(result.text.as_deref(), Some("first"));
     assert_eq!(scalar(abi::KEY, 1), i64::from(abi::UNACKED));
+    assert_eq!(ime_key_v1(1, back, 0), i64::from(abi::UNACKED));
     assert_eq!(scalar(abi::SELECT, 1), i64::from(abi::UNACKED));
     for text in [Some("first"), Some("later"), None] {
         assert_eq!(read(&mut result), 1);

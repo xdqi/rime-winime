@@ -9,6 +9,10 @@ pub trait WindowsBackend {
     fn open(&mut self) -> Option<usize>;
     fn close(&mut self, id: usize);
     fn key(&mut self, id: usize, key: &KeyEvent) -> bool;
+    /// Only consult this after the backend accepts an event.
+    fn wants_key_up(&self, _key: &KeyEvent) -> bool {
+        false
+    }
     fn context(&mut self, id: usize) -> Context;
     fn take_commit(&mut self, id: usize) -> Option<String>;
     fn select(&mut self, id: usize, index: usize) -> bool;
@@ -27,6 +31,12 @@ impl WindowsBackend for TsfRimeAdapter {
 
     fn key(&mut self, id: usize, key: &KeyEvent) -> bool {
         block_on(self.key_async(id, key))
+    }
+
+    fn wants_key_up(&self, key: &KeyEvent) -> bool {
+        // TestKeyUp can end a repeat even when it returns false and the
+        // composition is already empty. Do not opt shortcuts or releases in.
+        key.keycode == xkeysym::key::BackSpace && key.modifier == 0
     }
 
     fn context(&mut self, id: usize) -> Context {

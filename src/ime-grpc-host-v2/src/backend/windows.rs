@@ -3,7 +3,6 @@
 
 use super::RimeBackend;
 use crate::proto::rime_service_v2 as rpc;
-#[cfg(feature = "imm-backend")]
 use crate::win_backend::WindowsBackend;
 #[cfg(feature = "imm-backend")]
 use crate::win_imm::ImmRimeAdapter;
@@ -78,6 +77,10 @@ impl RimeBackend for TsfRimeAdapter {
 
     async fn process_key(&mut self, id: usize, key: &rpc::KeyEvent) -> bool {
         self.key_async(id, &key.into()).await
+    }
+
+    fn request_release(&self, key: &rpc::KeyEvent) -> bool {
+        self.wants_key_up(&key.into())
     }
 
     async fn get_context(&mut self, id: usize) -> rpc::RimeContextProto {

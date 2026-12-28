@@ -2,6 +2,7 @@
 #define RIME_REMOTE_PROCESSOR_H_
 
 #include <rime/processor.h>
+#include "pending_releases.h"
 #include "remote_config.h"
 #include "shared_state.h"
 
@@ -31,6 +32,8 @@ class RemoteProcessor : public Processor {
   const RemoteConfig config_;
   connection select_connection_;
   connection update_connection_;
+  connection option_connection_;
+  PendingReleases pending_releases_;
   bool rendering_ = false;
   bool ascii_was_on_ = false;
 };

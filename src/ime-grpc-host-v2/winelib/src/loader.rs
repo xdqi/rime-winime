@@ -11,6 +11,7 @@ use std::{
 pub struct Companion {
     start: abi::Start,
     call: abi::Call,
+    key: Option<abi::Key>,
     _owner: PhantomData<Rc<()>>,
 }
 
@@ -48,9 +49,14 @@ impl Companion {
         }
         let start: abi::Start = unsafe { std::mem::transmute(symbol(c"ime_start_v1")?) };
         let call: abi::Call = unsafe { std::mem::transmute(symbol(c"ime_call_v1")?) };
+        // Negotiate before dispatch. Never retry a key to discover support.
+        let key = symbol(c"ime_key_v1")
+            .ok()
+            .map(|p| unsafe { std::mem::transmute::<_, abi::Key>(p) });
         Ok(Self {
             start,
             call,
+            key,
             _owner: PhantomData,
         })
     }
@@ -59,6 +65,13 @@ impl Companion {
     /// All options buffers must be live and readable until start returns.
     pub unsafe fn start(&self, options: &abi::Options) -> i32 {
         unsafe { (self.start)(options) }
+    }
+
+    pub fn key(&self, id: u64, keycode: u32, mask: u32) -> i64 {
+        match self.key {
+            Some(key) => unsafe { key(id, keycode, mask) },
+            None => self.scalar(abi::KEY, id, keycode, mask),
+        }
     }
 
     pub fn scalar(&self, op: u32, id: u64, arg: u32, mask: u32) -> i64 {

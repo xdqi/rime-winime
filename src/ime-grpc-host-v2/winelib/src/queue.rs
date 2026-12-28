@@ -19,6 +19,10 @@ pub enum Command {
 #[derive(Debug, PartialEq)]
 pub enum Reply {
     Opened(usize),
+    Key {
+        accepted: bool,
+        request_release: bool,
+    },
     Flag(bool),
     Snapshot(Owned),
 }

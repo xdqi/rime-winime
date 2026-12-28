@@ -90,7 +90,7 @@ fn execute(engine: &Companion, command: Command, accept: &dyn Fn() -> bool) -> O
     let status = match command {
         Command::Open => engine.scalar(abi::OPEN, 0, 0, 0),
         Command::Close(id) => engine.scalar(abi::CLOSE, id as u64, 0, 0),
-        Command::Key(id, key) => engine.scalar(abi::KEY, id as u64, key.keycode, key.modifier),
+        Command::Key(id, key) => engine.key(id as u64, key.keycode, key.modifier),
         Command::Select(id, index) => engine.scalar(abi::SELECT, id as u64, index, 0),
         Command::Context(id) | Command::Commit(id) => {
             let op = if matches!(command, Command::Context(_)) {
@@ -122,7 +122,11 @@ fn execute(engine: &Companion, command: Command, accept: &dyn Fn() -> bool) -> O
         (Command::Open, n) if n > 0 => usize::try_from(n)
             .map(Reply::Opened)
             .map_err(|_| abi::TERMINAL),
-        (Command::Key(..) | Command::Select(..), 0 | 1) => Ok(Reply::Flag(status == 1)),
+        (Command::Key(..), 0 | 1 | abi::ACCEPTED_WITH_RELEASE) => Ok(Reply::Key {
+            accepted: status != 0,
+            request_release: status == abi::ACCEPTED_WITH_RELEASE,
+        }),
+        (Command::Select(..), 0 | 1) => Ok(Reply::Flag(status == 1)),
         (Command::Close(_), 1) => Ok(Reply::Flag(true)),
         _ => Err(abi::TERMINAL),
     }

@@ -74,7 +74,10 @@ message ProcessKeyRequest {
 
 message ProcessKeyResponse {
   string session_id = 1;
-  bool accepted = 2; // Returns true if librime consumed the key, false otherwise
+  bool accepted = 2; // Whether the backend consumed the key.
+  // An accepted press may request its actual release on this session. Repeated
+  // presses share one release. Absence means false; never synthesize an up.
+  bool request_release = 3;
 }
 
 message GetContextRequest {
