@@ -15,7 +15,7 @@ Run one configured IME per host process. Use a dedicated Wine prefix and endpoin
 | [rime-remote](src/rime-remote/) | Production C++ librime plugin and [gRPC client](src/rime-remote/src/client/grpc_client.cc). |
 | [ime-grpc-host-v2](src/ime-grpc-host-v2/) | Rust host: IMM or TSF on Windows targets; native librime on Linux targets. The separate [opt-in Winelib build](docs/SETUP_AND_USAGE.md#optional-build-the-windows-companion-and-winelib-host) serves v2 on Linux with a matching Windows DLL. |
 | [grpc-contract-v2](src/grpc-contract-v2/proto/rime_service.proto) | The six RPCs and shared messages for `rime.service.v2`. |
-| [ime-vsock-proxy](src/ime-vsock-proxy/) | Optional Linux guest relay for Weasel's Hyper-V transport. |
+| [Winelib listeners](docs/SETUP_AND_USAGE.md#direct-vsock-listener) | Direct Linux VSOCK, TCP or both on one IME instance. No guest relay. |
 
 ### Windows IME examples
 

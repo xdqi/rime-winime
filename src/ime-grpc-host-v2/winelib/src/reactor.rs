@@ -1,8 +1,9 @@
 //! Only the Linux pthread owns an async runtime and binds the socket.
 use crate::proto::rime_service_v2::rime_service_server::RimeServiceServer;
+use crate::transport::{self, Endpoint};
 use crate::{queue::Queue, service::Service};
 use futures_util::StreamExt;
-use std::{net::SocketAddr, time::Duration};
+use std::time::Duration;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::oneshot;
 
@@ -11,7 +12,7 @@ use tokio::sync::oneshot;
 pub type Ready = oneshot::Sender<oneshot::Sender<()>>;
 
 pub fn run(
-    addr: SocketAddr,
+    endpoints: Vec<Endpoint>,
     queue: Queue,
     ready: Ready,
     drained: oneshot::Receiver<()>,
@@ -20,11 +21,11 @@ pub fn run(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?
-        .block_on(serve(addr, queue, ready, drained))
+        .block_on(serve(endpoints, queue, ready, drained))
 }
 
 async fn serve(
-    addr: SocketAddr,
+    endpoints: Vec<Endpoint>,
     queue: Queue,
     ready: Ready,
     mut drained: oneshot::Receiver<()>,
@@ -39,16 +40,7 @@ async fn serve(
         _ = term.recv() => return Ok(()),
         ok = initialized => if ok.is_err() { return Ok(()); },
     }
-    let socket = tokio::net::TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("cannot bind {addr}: {e}"))?;
-    let local = socket.local_addr().map_err(|e| e.to_string())?;
-    let listener = tonic::transport::server::TcpIncoming::from_listener(socket, true, None)
-        .map_err(|e| e.to_string())?;
-    eprintln!(
-        "Winelib RPC pid={} listening on {local}",
-        std::process::id()
-    );
+    let listener = transport::bind(endpoints).await?;
     let (stop, stopping) = oneshot::channel();
     let (fault, failed) = oneshot::channel();
     // tonic 0.12 keeps its incoming stream until the last HTTP/2 connection

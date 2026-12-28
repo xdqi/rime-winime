@@ -9,7 +9,7 @@ See [docs/SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) for prerequisites and bui
 - `src/rime-remote/` — Production C++ librime plugin, including its gRPC client in `src/client/`.
 - `src/ime-grpc-host-v2/` — Rust gRPC server. Modify this for host-side changes.
 - `src/grpc-contract-v2/` — Protobuf definitions. Changes here require rebuilding both sides.
-- `src/ime-vsock-proxy/` — Optional Linux guest transport relay.
+- `src/ime-grpc-host-v2/winelib/` — Opt-in Linux RPC host, including direct TCP and VSOCK listeners.
 - `src/reverse/` — Reverse engineering notes and proof-of-concept scripts.
 - `docs/` — Technical documentation (see README for index).
 

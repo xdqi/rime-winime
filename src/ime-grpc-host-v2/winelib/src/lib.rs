@@ -17,6 +17,7 @@ mod receive;
 mod service;
 #[cfg(test)]
 mod tests;
+mod transport;
 #[path = "../../src/win_model.rs"]
 mod win_model;
 #[path = "../../src/win_rpc.rs"]

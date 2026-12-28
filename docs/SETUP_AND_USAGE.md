@@ -123,6 +123,29 @@ For ordered shutdown send Linux SIGTERM to the **actual host PID** reported by `
 
 The service returns `RESOURCE_EXHAUSTED` rather than waiting for space when 16 jobs are already queued. An admitted destroy is ordered even if its caller cancels. `FAILED_PRECONDITION` after rejected local delivery requires an explicit `GetCommit` or close. Do not replay a key or selection on an RPC error: cancellation cannot undo a dispatched call or recover a lost response.
 
+#### Direct VSOCK listener
+
+The resident **Winelib** host can accept gRPC v2 directly on Linux `AF_VSOCK/SOCK_STREAM`. The default Windows EXE and native librime test backend do not gain this transport. Neither a TCP backend nor a forwarding process is required. Keep the same isolation and matching-bitness rules above. Use only with trusted host/guest peers: this is plaintext, CID ANY is not authentication, and IP firewall rules alone do not restrict VSOCK.
+
+```bash
+# Example inside a prepared Linux guest: VSOCK only, no TCP listener.
+/app/ime_winelib.exe --serve 'Z:\app\ime_companion.dll' --bind vsock::50056 \
+  --ime-type imm --ime-path 'C:\windows\system32\SogouPY.ime'
+```
+
+- `--bind vsock::50056` binds CID ANY, using the former guest port. `--bind vsock:1:70000` binds Linux CID_LOCAL for testing only. VSOCK ports are 32-bit (1–4294967294); the kernel can require privileges on low ports.
+- To keep a local TCP client too, use `--bind 127.0.0.1:50056 --bind vsock::50056` or set `GRPC_BIND_ADDR=127.0.0.1:50056,vsock::50056` without `--bind`. Both transports share sessions, not separate access domains. Omitting both settings selects only `127.0.0.1:50051`. A failed bind aborts startup; there is no fallback to TCP.
+- Continue using the existing `hvsock:` target in a Weasel build with Hyper-V transport, pointing at the matching guest and port. `vsock::PORT` is the Linux listener syntax, not a replacement client URI. The guest kernel and hypervisor must support the transport. A local Linux loopback test does not establish Hyper-V compatibility.
+- The VSOCK backlog and active connection limit are 32. Extra clients are closed. VSOCK inactivity expires after 30 minutes, a blocked write or inactivity after half-close after 30 seconds. These are transport limits, not session expiry or RPC deadlines.
+- Use a regular resident service, not systemd socket activation. If the retired `ime-vsock-proxy.socket` and `.service` are installed, plan a separate cutover: release the old listener before binding its port and ensure only one host owns the Wine prefix. Repository changes do not stop or uninstall anything. An EXE-only rollback still needs the previous relay for Hyper-V.
+
+To check kernel loopback without Wine or an IME, run this separately from `src/ime-grpc-host-v2` in an isolated Linux environment with VSOCK loopback support. The test requests a local ephemeral port, not CID ANY:
+
+```bash
+cargo test --locked --manifest-path winelib/Cargo.toml -- \
+  --ignored --exact transport::tests::kernel_loopback_preserves_reply_after_half_close
+```
+
 ### 2. Build rime-remote (C++ librime plugin)
 
 The plugin includes its own gRPC client. Keep `src/grpc-contract-v2` beside `src/rime-remote` so [CMake](../src/rime-remote/CMakeLists.txt) can generate the bindings from `proto/rime_service.proto`. A symlink from `librime/plugins/` can point to this source tree. For a plugin copied into `librime/plugins/rime-remote`, the build also checks `deps/sogou/src/grpc-contract-v2` under the directory containing `librime/`.

@@ -2,9 +2,10 @@
 use crate::loader::Companion;
 use crate::queue::{self, Command, Outcome, Queue, Reply};
 use crate::receive::{self, Receiver};
+use crate::transport::Endpoint;
 use clap::{Parser, ValueEnum};
 use ime_companion_abi as abi;
-use std::{net::SocketAddr, ptr, thread};
+use std::{ptr, thread};
 use tokio::sync::oneshot;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -22,8 +23,14 @@ struct Args {
     /// Absolute Windows path to the matching, trusted companion DLL.
     #[arg(long, value_name = "DLL")]
     serve: String,
-    #[arg(long, env = "GRPC_BIND_ADDR", default_value = "127.0.0.1:50051")]
-    bind: SocketAddr,
+    /// IP:PORT, vsock::PORT (CID ANY) or vsock:1:PORT (local only). Repeat for both transports.
+    #[arg(
+        long,
+        env = "GRPC_BIND_ADDR",
+        value_delimiter = ',',
+        default_value = "127.0.0.1:50051"
+    )]
+    bind: Vec<Endpoint>,
     #[arg(long, env = "GRPC_IME_TYPE", value_enum, default_value = "imm")]
     ime_type: Backend,
     #[arg(
@@ -142,9 +149,10 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
     let (queue, jobs) = Queue::new();
     let (ready, signal_ready) = oneshot::channel();
     let (done, drained) = oneshot::channel();
+    let endpoints = args.bind.clone();
     let reactor = thread::Builder::new()
         .name("ime-rpc".into())
-        .spawn(move || crate::reactor::run(args.bind, queue, ready, drained))
+        .spawn(move || crate::reactor::run(endpoints, queue, ready, drained))
         .map_err(|e| e.to_string())?;
     let Ok(bind) = signal_ready.blocking_recv() else {
         return reactor.join().map_err(|_| "RPC startup panicked")?;
