@@ -25,6 +25,12 @@ pub(super) struct Revision {
     other: usize,
 }
 
+impl Revision {
+    pub(super) fn wrote_without_ending_since(self, before: Self) -> bool {
+        self.writes != before.writes && self.ends == before.ends
+    }
+}
+
 impl Activity {
     pub(super) fn wrote(&self) {
         self.writes.fetch_add(1, Relaxed);
@@ -104,6 +110,20 @@ impl Readiness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choice_requires_a_new_write_in_the_same_composition() {
+        let events = Activity::default();
+        events.wrote();
+        let before = events.revision();
+        events.changed();
+        assert!(!events.revision().wrote_without_ending_since(before));
+        events.wrote();
+        assert!(events.revision().wrote_without_ending_since(before));
+        events.ended();
+        events.wrote();
+        assert!(!events.revision().wrote_without_ending_since(before));
+    }
 
     const LETTER: KeyEvent = KeyEvent {
         keycode: b'n' as u32,

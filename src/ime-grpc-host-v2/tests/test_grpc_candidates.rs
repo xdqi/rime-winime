@@ -369,9 +369,8 @@ async fn japanese_menu(client: &mut Client, id: &str) -> MenuProto {
 }
 
 async fn japanese_click(client: &mut Client, id: &str, index: i32, expected: &str) {
-    // The list can close inside SetSelection. Observe the actual result even
-    // when the host cannot verify the selection and returns false.
-    client.select(id, index).await;
+    // Always observe both outputs, even when the host declined the selection.
+    let accepted = client.select(id, index).await;
     assert!(client.commit(id).await.is_empty());
     let selected = client.context(id).await;
     assert!(selected.menu.is_none() && selected.commit_text_preview.is_empty());
@@ -379,6 +378,7 @@ async fn japanese_click(client: &mut Client, id: &str, index: i32, expected: &st
     tokio::time::sleep(std::time::Duration::from_millis(45)).await;
     assert!(client.commit(id).await.is_empty());
     assert_eq!(client.context(id).await, selected);
+    assert!(accepted, "selection of {expected:?} was not acknowledged");
 }
 
 async fn japanese_return(client: &mut Client, id: &str, expected: &str) {

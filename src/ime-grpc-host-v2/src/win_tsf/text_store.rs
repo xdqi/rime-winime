@@ -181,7 +181,13 @@ impl TextStoreAcp {
         };
         let old_end = end as i32;
         buf.splice(start..end, text.iter().copied());
-        self.inner.activity.wrote();
+        // A nonempty replacement can confirm the existing highlight even if
+        // it rewrites the same text. An empty insertion only moves the caret.
+        if start != end || !text.is_empty() {
+            self.inner.activity.wrote();
+        } else {
+            self.inner.activity.changed();
+        }
         let change = TS_TEXTCHANGE {
             acpStart: start as i32,
             acpOldEnd: old_end,
@@ -1097,6 +1103,19 @@ impl ITfContextOwnerCompositionSink_Impl for TextStoreAcp_Impl {
 mod tests {
     use super::*;
     use windows::core::w;
+
+    #[test]
+    fn empty_insert_is_not_a_rewrite_of_the_current_choice() {
+        let text = TextStoreInner::new();
+        let store = TextStoreAcp::with_inner(text.clone());
+        assert!(store.OnStartComposition(None).unwrap().as_bool());
+        store.SetText(0, 0, 0, &w!("にほん"), 3).unwrap();
+        let before = text.activity.revision();
+        store.SetText(0, 3, 3, &PCWSTR::null(), 0).unwrap();
+        assert!(!text.activity.revision().wrote_without_ending_since(before));
+        store.SetText(0, 0, 3, &w!("にほん"), 3).unwrap();
+        assert!(text.activity.revision().wrote_without_ending_since(before));
+    }
 
     #[test]
     fn committed_text_is_not_preedit_and_is_delivered_once() {

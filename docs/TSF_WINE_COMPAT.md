@@ -36,7 +36,7 @@ GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_can
 GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_second_page_click_waits_for_return
 ```
 
-In this fixture, Return with the list open commits the highlighted item. A selection RPC instead closes the list and leaves an editable conversion, even for the current highlight. Two Escapes cancel it. Choosing `二本` then typing `toukyou` and Space keeps `二本東京` in preedit until Return. On page two an out-of-range index must leave the context intact; selecting the second item changes preedit, and a separate Return commits it once. Check `GetCommit` and then `GetContext` even on `success=false`. Do not retry, insert the display label or automatically send Return.
+In this fixture, Return with the list open commits the highlighted item. A valid selection RPC instead returns `success=true`, closes the list and leaves an editable conversion, even for the current highlight. Older hosts can return `false` for the same edit. Two Escapes cancel it. Choosing `二本` then typing `toukyou` and Space keeps `二本東京` in preedit until Return. On page two an out-of-range index must leave the context intact; selecting the second item changes preedit, and a separate Return commits it once. Check `GetCommit` and then `GetContext` even on `success=false`. Do not retry, insert the display label or automatically send Return.
 
 ## 兼容范围
 
