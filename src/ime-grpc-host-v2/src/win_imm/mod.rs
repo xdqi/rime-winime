@@ -1,3 +1,4 @@
+#[cfg(not(ime_companion))]
 pub mod channel_adapter;
 mod dispatch;
 pub mod imm_ops;
@@ -47,7 +48,12 @@ impl ImmRimeAdapter {
                     unsafe {
                         let mut ime_info = std::mem::zeroed();
                         let mut class_name = [0u16; 256];
-                        let _ = (funcs.inquire)(&mut ime_info, class_name.as_mut_ptr(), 0);
+                        let ok = (funcs.inquire)(&mut ime_info, class_name.as_mut_ptr(), 0);
+                        // The DLL promises explicit startup and open results; keep
+                        // the control EXE's legacy best-effort behavior separate.
+                        if cfg!(ime_companion) && !ok.as_bool() {
+                            return None;
+                        }
                     }
                     Some(funcs)
                 }
@@ -71,9 +77,12 @@ impl ImmRimeAdapter {
         }
     }
 
-    fn activate_ime_context(session: &mut session::WinImmSession, ime: &ImeFunctions) {
+    fn activate_ime_context(session: &mut session::WinImmSession, ime: &ImeFunctions) -> bool {
         unsafe {
             let selected = (ime.select)(session.himc, BOOL(1)).as_bool();
+            if cfg!(ime_companion) && !selected {
+                return false;
+            }
             let activated = ime
                 .set_active_context
                 .map(|set_active| set_active(session.himc, BOOL(1)).as_bool())
@@ -133,6 +142,7 @@ impl ImmRimeAdapter {
         }
 
         let _ = messages::pump_window_messages(session);
+        true
     }
 
     fn set_active_session(&mut self, next: Option<usize>) {
@@ -183,8 +193,14 @@ impl WindowsBackend for ImmRimeAdapter {
         let ime = self.ime_functions?;
         match session::WinImmSession::create(id, ime.h_module, self.show_window) {
             Ok(mut session) => {
+                let previous = self.active_session;
                 self.set_active_session(None);
-                Self::activate_ime_context(&mut session, &ime);
+                if !Self::activate_ime_context(&mut session, &ime) {
+                    // ImeSelect(TRUE) failed; the context was never selected.
+                    session.destroy();
+                    self.set_active_session(previous);
+                    return None;
+                }
                 self.active_session = Some(id);
                 self.last_session_id = id;
                 self.sessions.insert(id, session);
@@ -256,5 +272,16 @@ impl WindowsBackend for ImmRimeAdapter {
 
     fn select(&mut self, session_id: usize, index: usize) -> bool {
         self.select_on_page(session_id, index)
+    }
+}
+
+#[cfg(ime_companion)]
+impl crate::Companion for ImmRimeAdapter {
+    fn ready(&self) -> bool {
+        self.ime_functions.is_some()
+    }
+
+    fn delivery(&mut self, id: usize) -> Option<&mut Option<String>> {
+        self.sessions.get_mut(&id).map(|s| &mut s.delivery)
     }
 }

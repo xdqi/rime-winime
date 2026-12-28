@@ -1,3 +1,4 @@
+#[cfg(not(ime_companion))]
 pub use crate::backend::windows::get_candidate_list;
 use crate::win_model::{Candidate, Menu};
 use windows::core::{s, PCWSTR};
@@ -85,12 +86,22 @@ pub fn load_ime_dll(path: PCWSTR) -> Result<ImeFunctions, windows::core::Error> 
     unsafe {
         let h_module = LoadLibraryW(path)?;
 
-        let inquire_ptr = GetProcAddress(h_module, s!("ImeInquire")).expect("ImeInquire not found");
-        let select_ptr = GetProcAddress(h_module, s!("ImeSelect")).expect("ImeSelect not found");
-        let process_key_ptr =
-            GetProcAddress(h_module, s!("ImeProcessKey")).expect("ImeProcessKey not found");
-        let to_ascii_ex_ptr =
-            GetProcAddress(h_module, s!("ImeToAsciiEx")).expect("ImeToAsciiEx not found");
+        let required = |name| {
+            GetProcAddress(h_module, name).ok_or_else(|| {
+                // The control EXE fails fast on an incompatible DLL, rather than
+                // binding its listener without an engine. The PE reports FAILED.
+                if !cfg!(ime_companion) {
+                    panic!("Missing required IME export: {name:?}");
+                }
+                let error = windows::core::Error::from_win32();
+                let _ = windows::Win32::Foundation::FreeLibrary(h_module);
+                error
+            })
+        };
+        let inquire_ptr = required(s!("ImeInquire"))?;
+        let select_ptr = required(s!("ImeSelect"))?;
+        let process_key_ptr = required(s!("ImeProcessKey"))?;
+        let to_ascii_ex_ptr = required(s!("ImeToAsciiEx"))?;
         let notify_ime_ptr = GetProcAddress(h_module, s!("NotifyIME"));
         let set_active_context_ptr = GetProcAddress(h_module, s!("ImeSetActiveContext"));
 

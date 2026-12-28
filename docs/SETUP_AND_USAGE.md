@@ -67,6 +67,41 @@ cargo build --release
 # Output: target/release/ime-grpc-host-v2
 ```
 
+### Optional: build the Windows companion and Winelib ABI probe
+
+This developer probe is **not** an RPC host. The default EXE and Linux native backend above are unchanged. The [companion](../src/ime-grpc-host-v2/companion/Cargo.toml) and [Linux caller](../src/ime-grpc-host-v2/winelib/Cargo.toml) have separate Cargo lockfiles. Use a matching Windows GNU and Linux GNU architecture and a single Wine installation with development tools and Unix import archives. A WoW64-only build does not supply an i386 Unix runtime.
+
+From `src/ime-grpc-host-v2`, with Rust 1.94 or newer, use a clean checkout of [winelib-rs](https://github.com/xdqi/winelib-rs) at the revision pinned by `winelib/Cargo.toml`. Build the matching CLI rather than mixing generator versions. Example for x64:
+
+```bash
+# WINELIB_RS is the absolute path to a trusted upstream checkout.
+test "$(git -C "${WINELIB_RS:?}" rev-parse HEAD)" = c10b8a0def43b37b4b39f8d10065b54a597eb66c || exit 1
+cargo build --locked --manifest-path "$WINELIB_RS/Cargo.toml" -p cargo-winelib --target-dir "$WINELIB_RS/target"
+export PATH="$WINELIB_RS/target/debug:$PATH"
+export WINELIB_WINE_ROOT=/opt/wine-staging
+cargo build --locked --release --manifest-path companion/Cargo.toml --target x86_64-pc-windows-gnu
+cargo fetch --locked --manifest-path winelib/Cargo.toml
+cargo winelib build --frozen --release --manifest-path winelib/Cargo.toml --target x86_64
+```
+
+For 32-bit, use `i686-pc-windows-gnu` and `--target i386` respectively. The Linux compiler also needs its `i686-unknown-linux-gnu` standard library and multilib toolchain. With default target directories, the DLL is `companion/target/<windows-target>/release/ime_companion.dll`. The launcher and its `.exe.so` are together under `winelib/target/winelib/release/ime_winelib/app/` (32-bit: `winelib/target/winelib/i386/release/ime_winelib/app/`). Keep both files together.
+
+Run only **inside** an isolated fixture with a disposable matching prefix, a private clipboard and no external routes. The launcher itself does not isolate Wine. Supply the trusted companion via an absolute Windows path. The probe loads code before it can inspect the ABI. With the launcher pair and DLL mounted under `/app`, choose one matching fixture per fresh process:
+
+```bash
+# x86 QQ Pinyin 6.6 IMM:
+/app/ime_winelib.exe --probe 'Z:\app\ime_companion.dll' imm 'C:\windows\system32\QQPinyin.ime'
+# x64 Sogou 16.3 IMM: use SogouPY.ime instead. For x64 Sogou 16.11 headless TSF:
+/app/ime_winelib.exe --probe 'Z:\app\ime_companion.dll' tsf 'C:\windows\system32\SogouTSF.ime'
+```
+
+Check both exit status and `probe: PASS`. The TSF fixture checks the loaded `SogouTSF.ime` path before sending keys: a registered COM server can take precedence over the fallback path. Use the full path as loaded, not an alias. This tests the direct ABI, not network delivery. Record private wineserver exit separately.
+
+For offline tests use `cargo test --locked --manifest-path companion/abi/Cargo.toml` and `cargo test --locked --manifest-path winelib/Cargo.toml`. Cross-build the Windows unit tests with `cargo test-win64 --locked --manifest-path companion/Cargo.toml --no-run` (or `test-win32`). Run the resulting test executable only with an isolated runner. Run each of these filters in a **separate process**: each intentionally disables further dispatch.
+
+- `--ignored --exact win_tsf::worker::disconnected_sta_is_terminal`
+- `--ignored --exact win_tsf::worker::idle_panic_blocks_waiting_job`
+
 ### 2. Build rime-remote (C++ librime plugin)
 
 The plugin includes its own gRPC client. Keep `src/grpc-contract-v2` beside `src/rime-remote` so [CMake](../src/rime-remote/CMakeLists.txt) can generate the bindings from `proto/rime_service.proto`. A symlink from `librime/plugins/` can point to this source tree. For a plugin copied into `librime/plugins/rime-remote`, the build also checks `deps/sogou/src/grpc-contract-v2` under the directory containing `librime/`.

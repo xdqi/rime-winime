@@ -23,6 +23,8 @@ static DESKTOP: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new((), true));
 struct Worker {
     sender: Option<mpsc::Sender<Job>>,
     thread: Option<JoinHandle<()>>,
+    #[cfg(ime_companion)]
+    delivery: Option<String>,
 }
 
 impl Worker {
@@ -32,6 +34,8 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("tsf-session".into())
             .spawn(move || {
+                #[cfg(ime_companion)]
+                let _guard = crate::StaGuard;
                 let result =
                     unsafe { Apartment::new(info, ui_less, wine_compat) }.and_then(|sta| {
                         sta.open_document()
@@ -57,6 +61,8 @@ impl Worker {
         let worker = Self {
             sender: Some(sender),
             thread: Some(thread),
+            #[cfg(ime_companion)]
+            delivery: None,
         };
         started
             .recv()
@@ -69,15 +75,28 @@ impl Worker {
 
         // A TIP timer may restore the clipboard during another session's paste.
         // Never block the STA on a permit that its own queued job can hold.
-        if let Some(_permit) = DESKTOP.try_lock() {
-            sta.pump_thread_messages("idle");
-        } else {
+        if !Self::try_pump_idle(|| sta.pump_thread_messages("idle")) {
             // A peer can be waiting on a synchronous window message. Service
             // sends without dequeuing timers.
             unsafe {
                 let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_QS_SENDMESSAGE);
             }
         }
+    }
+
+    fn try_pump_idle(pump: impl FnOnce()) -> bool {
+        let Some(_permit) = DESKTOP.try_lock() else {
+            return false;
+        };
+        // Drop before the permit, not after the STA's session destructors.
+        #[cfg(ime_companion)]
+        let _guard = crate::StaGuard;
+        #[cfg(ime_companion)]
+        if crate::check_alive().is_err() {
+            return false;
+        }
+        pump();
+        true
     }
 
     async fn call<T: Send + 'static>(
@@ -88,15 +107,33 @@ impl Worker {
         // STA job can still move focus, so it must own the desktop until the
         // TIP and the post-key message pump have both finished.
         let permit = DESKTOP.lock().await;
+        // An idle pump may have failed while we were waiting for its permit.
+        #[cfg(ime_companion)]
+        crate::check_alive().ok()?;
         let (reply, result) = oneshot::channel();
         self.sender
             .as_ref()?
             .send(Box::new(move |session| {
                 let _permit = permit;
+                #[cfg(ime_companion)]
+                let _guard = crate::StaGuard;
+                #[cfg(ime_companion)]
+                if crate::check_alive().is_err() {
+                    return;
+                }
                 let _ = reply.send(f(session));
             }))
+            .map_err(|_| {
+                #[cfg(ime_companion)]
+                crate::mark_terminal();
+            })
             .ok()?;
-        result.await.ok()
+        let result = result.await;
+        #[cfg(ime_companion)]
+        if result.is_err() {
+            crate::mark_terminal();
+        }
+        result.ok()
     }
 }
 
@@ -163,18 +200,28 @@ impl TsfRimeAdapter {
             None => {
                 // Opening the document pumps messages outside Worker::call.
                 let _permit = DESKTOP.lock().await;
+                #[cfg(ime_companion)]
+                crate::check_alive().ok()?;
                 Worker::start(self.info.clone(), self.ui_less, self.wine_compat)
                     .map_err(|e| tracing::error!("TSF session: {e}"))
                     .ok()?
             }
         };
         if self.show_window {
-            worker
+            let shown = worker
                 .call(|session| {
                     session.text.show_and_focus();
                     session.capture_editor = true;
                 })
-                .await?;
+                .await;
+            // A peer may be unwinding on the desktop. Keep the unpublished
+            // worker with its owner until process exit on terminal failure.
+            #[cfg(ime_companion)]
+            if shown.is_none() {
+                self.first = Some(worker);
+                return None;
+            }
+            shown?;
         }
         self.next_id = id;
         self.sessions.insert(id, worker);
@@ -185,6 +232,10 @@ impl TsfRimeAdapter {
     pub(crate) async fn close_async(&mut self, id: usize) {
         // Dropping the worker joins its STA after a final message pump.
         let _permit = DESKTOP.lock().await;
+        #[cfg(ime_companion)]
+        if crate::check_alive().is_err() {
+            return;
+        }
         self.sessions.remove(&id);
     }
 
@@ -234,7 +285,118 @@ impl TsfRimeAdapter {
     }
 }
 
-#[cfg(test)]
+#[cfg(ime_companion)]
+impl crate::Companion for TsfRimeAdapter {
+    fn delivery(&mut self, id: usize) -> Option<&mut Option<String>> {
+        self.sessions.get_mut(&id).map(|w| &mut w.delivery)
+    }
+
+    fn shutdown(&mut self) -> Result<(), i32> {
+        // A panicking STA may still be pumping in its destructors. Never start
+        // another teardown after it signals terminal failure.
+        let _permit = futures_executor::block_on(DESKTOP.lock());
+        crate::check_alive()?;
+        self.first.take();
+        while let Some(id) = self.sessions.keys().next().copied() {
+            crate::check_alive()?;
+            self.sessions.remove(&id);
+        }
+        crate::check_alive()
+    }
+}
+
+#[cfg(all(test, ime_companion))]
+#[test]
+#[ignore = "sets the process-wide terminal state; run alone"]
+fn disconnected_sta_is_terminal() {
+    let (sender, jobs) = mpsc::channel();
+    drop(jobs);
+    let worker = Worker {
+        sender: Some(sender),
+        thread: None,
+        delivery: None,
+    };
+    assert_eq!(futures_executor::block_on(worker.call(|_| false)), None);
+    assert_eq!(crate::check_alive(), Err(ime_companion_abi::TERMINAL));
+    assert!(DESKTOP.try_lock().is_some());
+}
+
+#[cfg(all(test, ime_companion))]
+#[test]
+#[ignore = "sets the process-wide terminal state; run alone"]
+fn idle_panic_blocks_waiting_job() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    let (sender, jobs) = mpsc::channel();
+    let worker = Worker {
+        sender: Some(sender),
+        thread: None,
+        delivery: None,
+    };
+    let mut job = std::pin::pin!(worker.call(|_| ()));
+    let mut cx = Context::from_waker(Waker::noop());
+    // Keep the outer thread guard alive: the waiting owner can reacquire the
+    // desktop before the failing STA has finished unwinding its session.
+    let _thread = crate::StaGuard;
+    let mut queued = false;
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Worker::try_pump_idle(|| {
+            queued = job.as_mut().poll(&mut cx).is_pending();
+            panic!("simulated idle pump failure");
+        });
+    }));
+    assert!(queued && failure.is_err());
+    assert_eq!(job.as_mut().poll(&mut cx), Poll::Ready(None));
+    assert!(matches!(jobs.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert_eq!(crate::check_alive(), Err(ime_companion_abi::TERMINAL));
+    assert!(DESKTOP.try_lock().is_some());
+
+    // Simulate close and stop already past the export's entry check. Neither
+    // may destroy a peer when it acquires the desktop after that same failure.
+    let (peer, inbox) = mpsc::channel();
+    let session = Worker {
+        sender: Some(peer),
+        thread: None,
+        delivery: None,
+    };
+    let mut adapter = TsfRimeAdapter {
+        info: TipInfo {
+            clsid: Default::default(),
+            description: String::new(),
+            dll_path: String::new(),
+            lang_id: 0,
+            profile_guid: Default::default(),
+        },
+        ui_less: true,
+        wine_compat: false,
+        show_window: false,
+        first: None,
+        sessions: HashMap::from([(1, session)]),
+        next_id: 1,
+    };
+    futures_executor::block_on(adapter.close_async(1));
+    assert!(adapter.sessions.contains_key(&1));
+    let mut state = crate::State::Live {
+        owner: unsafe { crate::GetCurrentThreadId() },
+        backend: Box::new(adapter),
+    };
+    assert_eq!(
+        crate::dispatch(
+            &mut state,
+            ime_companion_abi::STOP,
+            0,
+            0,
+            0,
+            None,
+            std::ptr::null_mut()
+        ),
+        Err(ime_companion_abi::TERMINAL)
+    );
+    assert!(matches!(inbox.try_recv(), Err(mpsc::TryRecvError::Empty)));
+}
+
+#[cfg(all(test, not(ime_companion)))]
 mod tests {
     use super::*;
     use crate::backend::RimeBackend;

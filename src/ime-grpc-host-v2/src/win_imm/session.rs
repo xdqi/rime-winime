@@ -82,6 +82,8 @@ pub struct WinImmSession {
     pub himc: HIMC,
     pub h_ime_module: HMODULE,
     pub pending_commit: Option<String>,
+    #[cfg(ime_companion)]
+    pub(super) delivery: Option<String>,
     pub(super) pages: PageState,
 }
 
@@ -151,6 +153,12 @@ impl WinImmSession {
             };
 
             let himc = ImmCreateContext();
+            if himc.0.is_null() {
+                let error = windows::core::Error::from_win32();
+                // The parent also owns the optional child EDIT.
+                let _ = DestroyWindow(hwnd);
+                return Err(error);
+            }
 
             let _ = ImmAssociateContext(target_hwnd, himc);
             let _ = ImmAssociateContext(hwnd, himc);
@@ -180,6 +188,8 @@ impl WinImmSession {
                 himc,
                 h_ime_module,
                 pending_commit: None,
+                #[cfg(ime_companion)]
+                delivery: None,
                 pages: PageState::default(),
             })
         }

@@ -1,0 +1,15 @@
+[package]
+name = "ime-winelib"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+ime-companion-abi = { path = "../companion/abi" }
+winelib = { git = "https://github.com/xdqi/winelib-rs", rev = "c10b8a0def43b37b4b39f8d10065b54a597eb66c" }
+
+[build-dependencies]
+winelib-bindgen = { git = "https://github.com/xdqi/winelib-rs", rev = "c10b8a0def43b37b4b39f8d10065b54a597eb66c" }

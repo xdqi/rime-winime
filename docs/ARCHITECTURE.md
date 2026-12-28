@@ -37,6 +37,12 @@ The processor disconnects notifiers, unregisters the state and destroys its sess
 
 The [Windows RPC adapter](../src/ime-grpc-host-v2/src/backend/windows.rs) translates between generated v2 messages and [owned Windows values](../src/ime-grpc-host-v2/src/win_model.rs). [WindowsBackend](../src/ime-grpc-host-v2/src/win_backend.rs) provides six blocking operations for an owner thread. IMM executes directly. For TSF the executable awaits the STA replies instead of blocking the reactor; a synchronous caller waits for those same jobs without a Tokio runtime. Neither path creates a second session table.
 
+### Optional in-process companion probe
+
+The [PE crate root](../src/ime-grpc-host-v2/src/companion.rs) builds the same IMM and TSF modules without the EXE's RPC dependencies. A [Winelib entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs) loads the matching DLL and checks the [v1 ABI](../src/ime-grpc-host-v2/companion/abi/src/lib.rs) before engine startup. This opt-in fixture executable has no listener. It does not replace either host above.
+
+A synchronous callback borrows strings and candidates only until it returns. The Linux receiver copies them before accepting. If a commit is rejected, its exact text stays on the IMM session or TSF worker, separate from any later native result. A new key or selection for that session is blocked until an explicit read accepts the text or the caller closes the session. This is local handoff, not an acknowledgment from a remote client. Native faults still affect the whole process.
+
 ### IMM
 
 The executable calls the adapter directly, not through `channel_adapter.rs`. The DLL entry points are cached process-wide. Each [session](../src/ime-grpc-host-v2/src/win_imm/session.rs) normally uses a message-only window; `--show-window` opts into a top-level window with an EDIT target when available. The adapter switches the active context and filters queued messages by session window.

@@ -71,7 +71,12 @@ pub fn parse_guid(s: &str) -> Option<GUID> {
     }
     let inner = &s[1..s.len() - 1];
     let parts: Vec<&str> = inner.split('-').collect();
-    if parts.len() != 5 {
+    // The last two groups are sliced into byte pairs below.
+    if parts.len() != 5
+        || !parts
+            .iter()
+            .all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
         return None;
     }
     let data1 = u32::from_str_radix(parts[0], 16).ok()?;

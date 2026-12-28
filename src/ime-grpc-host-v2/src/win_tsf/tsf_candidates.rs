@@ -7,6 +7,7 @@ use windows::Win32::UI::TextServices::{
 };
 use xkeysym::key;
 
+#[cfg(not(ime_companion))]
 pub use crate::backend::windows::menu_from_ui_element_mgr;
 use crate::win_model::{Candidate, Menu};
 
@@ -147,6 +148,7 @@ pub(super) unsafe fn snapshot(
     })
 }
 
+#[cfg(not(ime_companion))]
 pub(crate) unsafe fn native_menu(
     thread_mgr: &ITfThreadMgr,
     doc: Option<&ITfDocumentMgr>,
