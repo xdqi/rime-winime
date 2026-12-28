@@ -12,7 +12,7 @@ Run one configured IME per host process. Use a dedicated Wine prefix and endpoin
 
 | Component | Role |
 |---|---|
-| [rime-remote](src/rime-remote/) | Production C++ librime plugin. Its build still uses [client sources](src/rime-grpc-proxy-v2/src/grpc_client.cc) from the superseded v2 plugin. |
+| [rime-remote](src/rime-remote/) | Production C++ librime plugin and [gRPC client](src/rime-remote/src/client/grpc_client.cc). |
 | [ime-grpc-host-v2](src/ime-grpc-host-v2/) | Rust host: IMM or TSF on Windows targets; native librime on Linux targets. |
 | [grpc-contract-v2](src/grpc-contract-v2/proto/rime_service.proto) | The six RPCs and shared messages for `rime.service.v2`. |
 | [ime-vsock-proxy](src/ime-vsock-proxy/) | Optional Linux guest relay for Weasel's Hyper-V transport. |
@@ -91,7 +91,7 @@ See [docs/SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) for full setup instructio
 | Version | Component | Architecture | Status |
 |---|---|---|---|
 | v1 | `rime-grpc-proxy` + `ime-grpc-host` | Direct Rime C API loading | Abandoned |
-| v2 | `rime-grpc-proxy-v2` + `ime-grpc-host-v2` | Monolithic API hooking | Superseded |
+| v2 | `rime-grpc-proxy-v2` + `ime-grpc-host-v2` | Monolithic API hooking | Plugin retired; host and v2 protocol retained |
 | v3 | `rime-remote` + `ime-grpc-host-v2` | Standard Rime pipeline | **Production** |
 
 ## License

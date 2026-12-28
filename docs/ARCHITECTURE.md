@@ -18,7 +18,7 @@ The host does not provision or enforce isolation. Separate prefixes do not guara
 
 ## Frontend and session lifetime
 
-[RemoteProcessor](../src/rime-remote/src/remote_processor.cc) reads the [schema](../src/rime-remote/remote.schema.yaml), opens or reuses a session and registers [RemoteSharedState](../src/rime-remote/src/shared_state.h) by `Engine*`. The local engine key is not the wire ID. [GrpcImeClientV2](../src/rime-grpc-proxy-v2/src/grpc_client.cc) maps local keys to remote IDs per endpoint. Although the v2 plugin itself is superseded, [the v3 build](../src/rime-remote/CMakeLists.txt) still compiles this client from its source tree.
+[RemoteProcessor](../src/rime-remote/src/remote_processor.cc) reads the [schema](../src/rime-remote/remote.schema.yaml) through [ReadRemoteConfig](../src/rime-remote/src/remote_config.cc), opens or reuses a session and registers [RemoteSharedState](../src/rime-remote/src/shared_state.h) by `Engine*`. The plugin's [GrpcImeClientV2](../src/rime-remote/src/client/grpc_client.cc) maps local engine keys to remote session IDs per endpoint. [MakeRemoteContext](../src/rime-remote/src/remote_context.cc) copies the backend response into an engine-owned snapshot; the segmentor and translator need neither the protobuf nor the client.
 
 RPCs are synchronous. The first client for an address sets the deadline for each call (200 ms fallback; the example schema specifies 1000 ms). The V-mode regex is also on that client: another schema using the same address can replace it. The rendered composition and menu are per engine.
 

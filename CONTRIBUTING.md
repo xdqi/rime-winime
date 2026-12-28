@@ -6,10 +6,9 @@ See [docs/SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) for prerequisites and bui
 
 ## Project Layout
 
-- `src/rime-remote/` — C++ librime plugin (v3, production). Modify this for plugin-side changes.
+- `src/rime-remote/` — Production C++ librime plugin, including its gRPC client in `src/client/`.
 - `src/ime-grpc-host-v2/` — Rust gRPC server. Modify this for host-side changes.
 - `src/grpc-contract-v2/` — Protobuf definitions. Changes here require rebuilding both sides.
-- `src/rime-grpc-proxy-v2/` — Predecessor v2 plugin. The plugin is superseded, but `src/grpc_client.{h,cc}` is still compiled by `rime-remote`.
 - `src/ime-vsock-proxy/` — Optional Linux guest transport relay.
 - `src/reverse/` — Reverse engineering notes and proof-of-concept scripts.
 - `docs/` — Technical documentation (see README for index).
@@ -21,6 +20,8 @@ See [docs/SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) for prerequisites and bui
 - **Proto**: Follow Google's protobuf style guide
 
 ## Testing
+
+For plugin changes, use the [standalone build with offline checks](docs/SETUP_AND_USAGE.md#2-build-rime-remote-c-librime-plugin). These cover configuration and snapshot conversion, not live RPCs or IME behavior.
 
 From the host crate, build without launching a Windows runner or connecting to a service:
 

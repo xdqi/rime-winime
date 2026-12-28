@@ -7,7 +7,7 @@ Read [CONTRIBUTING](../CONTRIBUTING.md) before changes. This is a source map for
 | Concern | Current source and behavior |
 |---|---|
 | Rime | [rime-remote](../src/rime-remote/src/remote_module.cc) registers `remote_processor`, `remote_segmentor` and `remote_translator`. [Schema](../src/rime-remote/remote.schema.yaml) settings live under `remote` and `ascii_composer`. |
-| Client | [Production CMake](../src/rime-remote/CMakeLists.txt) compiles [grpc_client.cc](../src/rime-grpc-proxy-v2/src/grpc_client.cc) from the superseded plugin directory. TCP by default, optional Weasel Hyper-V transport. The [Linux VSOCK relay](../src/ime-vsock-proxy/README.md) is separate. |
+| Client | [rime-remote](../src/rime-remote/CMakeLists.txt) builds its own [gRPC client](../src/rime-remote/src/client/grpc_client.cc) and generates bindings from the v2 contract. TCP by default, optional Weasel Hyper-V transport. The [Linux VSOCK relay](../src/ime-vsock-proxy/README.md) is separate. |
 | Contract | [rime.service.v2](../src/grpc-contract-v2/proto/rime_service.proto) is authoritative. Rust [build.rs](../src/ime-grpc-host-v2/build.rs) and CMake generate bindings. Rebuild and verify both ends for any protocol change. |
 | Host | [main.rs](../src/ime-grpc-host-v2/src/main.rs) selects one backend at startup. [server.rs](../src/ime-grpc-host-v2/src/server.rs) serializes individual RPCs over a mutable [RimeBackend](../src/ime-grpc-host-v2/src/backend/mod.rs). No schema-based routing. |
 | Windows IMEs | Use the matching Windows binary under Wine. IMM is the default, TSF is selected with `--ime-type tsf`. One IME per host, dedicated prefix and endpoint per IME, multiple session IDs per host. |
@@ -16,7 +16,8 @@ Read [CONTRIBUTING](../CONTRIBUTING.md) before changes. This is a source map for
 ## Follow a key
 
 - [RemoteProcessor](../src/rime-remote/src/remote_processor.cc) filters ASCII mode, releases and modifier-only events. A forwarded key calls `ProcessKey`; Rime selection notification calls `SelectCandidateOnCurrentPage` with a zero-based visible-page index. Both paths read `GetCommit` **before** `GetContext`, even after an uncertain result. Do not retry a selection or locally commit a candidate label.
-- [RemoteSharedState](../src/rime-remote/src/shared_state.h) stores a per-engine snapshot. The segmentor and translator do not issue RPCs. The client is pooled per address, including the first configured timeout and mutable V-mode regex. The regex supplies missing selection hints, not native IME behavior.
+- [ReadRemoteConfig](../src/rime-remote/src/remote_config.cc) reads schema settings. The client is pooled per address: the first timeout persists and a later nonempty V-mode regex replaces the shared pattern.
+- [MakeRemoteContext](../src/rime-remote/src/remote_context.cc) copies the response into a per-engine [snapshot](../src/rime-remote/src/shared_state.h). The regex supplies missing selection hints only. The segmentor and translator do not issue RPCs.
 - `GetCommit` drains pending output. `GetContext` is not a receipt for committed text. Selection can advance an unfinished composition. A hidden menu, an accepted key or a successful selection does not guarantee a commit. Keep repeated identical commits distinct.
 - Destroy sessions explicitly. The host parses `--session-timeout-sec` but does not implement expiry. Client finalization calls `ShutdownAll`; keep blocking calls out of DLL destruction.
 

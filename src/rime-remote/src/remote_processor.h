@@ -2,6 +2,7 @@
 #define RIME_REMOTE_PROCESSOR_H_
 
 #include <rime/processor.h>
+#include "remote_config.h"
 #include "shared_state.h"
 
 namespace rime {
@@ -27,6 +28,7 @@ class RemoteProcessor : public Processor {
   void HandleAsciiModeToggle(int keycode);
 
   an<RemoteSharedState> state_;
+  const RemoteConfig config_;
   connection select_connection_;
   connection update_connection_;
   bool rendering_ = false;

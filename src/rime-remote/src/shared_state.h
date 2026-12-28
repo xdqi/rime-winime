@@ -3,39 +3,15 @@
 
 #include <memory>
 #include <mutex>
-#include <string>
 #include <unordered_map>
-#include <vector>
+#include <cstdint>
+#include <utility>
 #include <rime/common.h>
-#include "grpc_client.h"
+#include "remote_context.h"
 
 namespace rime {
 
-// Per-candidate data returned from the gRPC backend.
-struct RemoteCandidate {
-  std::string text;
-  std::string comment;
-};
-
-// Snapshot of gRPC backend state, shared between Processor/Segmentor/Translator
-// within a single Engine instance.
-struct RemoteContext {
-  // Composition / preedit from gRPC backend
-  std::string preedit;
-  int cursor_pos = 0;
-  int sel_start = 0;
-  int sel_end = 0;
-
-  // Menu from gRPC backend
-  std::vector<RemoteCandidate> candidates;
-  int page_size = 5;
-  int page_no = 0;
-  bool is_last_page = false;
-  int highlighted_candidate_index = 0;
-  std::string select_keys;
-
-  std::string commit_text_preview;
-};
+class GrpcImeClientV2;
 
 // Per-engine shared state.  The Processor creates and owns one; Segmentor and
 // Translator obtain it through a global registry keyed by Engine*.
@@ -57,19 +33,8 @@ class RemoteSharedState {
 
   // gRPC client associated with this engine's schema.
   std::shared_ptr<GrpcImeClientV2> client;
-  std::string backend_address;
   uintptr_t session_id = 0;
   bool grpc_session_open = false;
-
-  // ASCII mode switch style bindings (keycode -> style).
-  enum AsciiSwitchStyle {
-    kSwitchNoop = 0,
-    kSwitchInlineAscii,
-    kSwitchCommitText,
-    kSwitchCommitCode,
-    kSwitchClear,
-  };
-  std::unordered_map<int, AsciiSwitchStyle> switch_key_bindings;
 
  private:
   RemoteContext context_;

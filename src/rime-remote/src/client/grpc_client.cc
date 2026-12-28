@@ -132,7 +132,7 @@ bool GrpcImeClientV2::OpenSession(uintptr_t session_id,
   OpenSessionRequest req;
   req.set_schema_id(schema_id);
   OpenSessionResponse resp;
-  
+
   Status status = Call(&RimeService::Stub::OpenSession, &context, req, &resp);
   if (status.ok() && !resp.session_id().empty()) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -173,14 +173,14 @@ bool GrpcImeClientV2::ProcessKey(uintptr_t session_id, int keycode, int mask) {
   SetupClientContext(&context);
   ProcessKeyRequest req;
   req.set_session_id(my_session);
-  
+
   auto* ke = req.mutable_key_event();
   ke->set_keycode(keycode);
   ke->set_modifier(mask);
 
   ProcessKeyResponse resp;
   Status status = Call(&RimeService::Stub::ProcessKey, &context, req, &resp);
-  
+
   if (status.ok()) {
     return resp.accepted();
   }
@@ -200,7 +200,7 @@ bool GrpcImeClientV2::GetContext(uintptr_t session_id, RimeContextProto* out_con
 
   GetContextResponse resp;
   Status status = Call(&RimeService::Stub::GetContext, &context, req, &resp);
-  
+
   if (status.ok() && resp.has_context()) {
     *out_context = resp.context();
     return true;
@@ -221,7 +221,7 @@ bool GrpcImeClientV2::GetCommit(uintptr_t session_id, std::string* out_commit) {
 
   GetCommitResponse resp;
   Status status = Call(&RimeService::Stub::GetCommit, &context, req, &resp);
-  
+
   if (status.ok() && resp.has_commit()) {
     *out_commit = resp.commit_text();
     return true;
@@ -243,7 +243,7 @@ bool GrpcImeClientV2::SelectCandidateOnCurrentPage(uintptr_t session_id, int ind
 
   service::v2::SelectCandidateResponse resp;
   grpc::Status status = Call(&RimeService::Stub::SelectCandidateOnCurrentPage, &context, req, &resp);
-  
+
   if (status.ok()) {
     return resp.success();
   }

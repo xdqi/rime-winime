@@ -61,7 +61,7 @@ private:
   template <class Method, class Request, class Response>
   grpc::Status Call(Method method, grpc::ClientContext* context,
                     const Request& request, Response* response);
-  
+
   std::mutex mutex_;
   // Maps local rime session_id -> remote gRPC session string
   std::unordered_map<uintptr_t, std::string> sessions_;

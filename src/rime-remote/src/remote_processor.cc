@@ -1,13 +1,12 @@
-// grpc/abseil headers first — see grpc_proxy_module.cc for rationale.
-#include "grpc_client.h"
+// Include gRPC before Rime so glog defines LOG after Abseil on macOS.
+#include "client/grpc_client.h"
 
 #include "remote_processor.h"
-#include <rime/config.h>
+#include "remote_context.h"
 #include <rime/context.h>
 #include <rime/engine.h>
 #include <rime/key_event.h>
 #include <rime/schema.h>
-#include <rime/service.h>
 
 namespace rime {
 
@@ -16,61 +15,25 @@ static bool IsModifierOnlyKey(int keycode) {
   return (keycode >= 0xFFE1 && keycode <= 0xFFEE);
 }
 
-static RemoteSharedState::AsciiSwitchStyle ParseSwitchStyle(
-    const std::string& s) {
-  if (s == "inline_ascii") return RemoteSharedState::kSwitchInlineAscii;
-  if (s == "commit_text")  return RemoteSharedState::kSwitchCommitText;
-  if (s == "commit_code")  return RemoteSharedState::kSwitchCommitCode;
-  if (s == "clear")        return RemoteSharedState::kSwitchClear;
-  return RemoteSharedState::kSwitchNoop;
-}
-
-RemoteProcessor::RemoteProcessor(const Ticket& ticket) : Processor(ticket) {
-  state_ = New<RemoteSharedState>();
-
-  // Read config from schema.
-  std::string backend_address = "127.0.0.1:50051";
-  std::string backend_schema_id = "luna_pinyin";
-  int rpc_timeout_ms = 200;
-  std::string v_mode_preedit_regex;
-
-  if (auto* config = engine_->schema()->config()) {
-    config->GetString("remote/backend_address", &backend_address);
-    config->GetString("remote/backend_schema_id", &backend_schema_id);
-    config->GetInt("remote/rpc_timeout_ms", &rpc_timeout_ms);
-    config->GetString("remote/v_mode_preedit_regex", &v_mode_preedit_regex);
-
-    // Read ascii_composer/switch_key bindings.
-    static const struct { const char* name; int keycode; } key_names[] = {
-      {"Shift_L",   0xFFE1}, {"Shift_R",   0xFFE2},
-      {"Control_L", 0xFFE3}, {"Control_R", 0xFFE4},
-      {"Caps_Lock", 0xFFE5}, {"Eisu_toggle", 0xFF30},
-    };
-    for (const auto& kn : key_names) {
-      std::string style_str;
-      std::string path = std::string("ascii_composer/switch_key/") + kn.name;
-      if (config->GetString(path, &style_str)) {
-        auto style = ParseSwitchStyle(style_str);
-        state_->switch_key_bindings[kn.keycode] = style;
-      }
-    }
-  }
-
-  // Create gRPC client.
-  state_->client = GrpcImeClientV2::GetOrCreate(backend_address, rpc_timeout_ms);
-  state_->backend_address = backend_address;
-  if (state_->client && !v_mode_preedit_regex.empty()) {
-    state_->client->SetVModeRegex(v_mode_preedit_regex);
+RemoteProcessor::RemoteProcessor(const Ticket& ticket)
+    : Processor(ticket),
+      state_(New<RemoteSharedState>()),
+      config_(ReadRemoteConfig(engine_->schema()->config())) {
+  // Pooling remains per address: only a nonempty pattern replaces the shared one.
+  state_->client = GrpcImeClientV2::GetOrCreate(config_.backend_address,
+                                              config_.rpc_timeout_ms);
+  if (state_->client && !config_.v_mode_preedit_regex.empty()) {
+    state_->client->SetVModeRegex(config_.v_mode_preedit_regex);
   }
 
   // Open gRPC session (skip if already opened for this engine, e.g. after
   // ApplySchema re-creates components).
   state_->session_id = reinterpret_cast<uintptr_t>(engine_);
   if (state_->client && !state_->client->HasSession(state_->session_id)) {
-    if (state_->client->OpenSession(state_->session_id, backend_schema_id)) {
+    if (state_->client->OpenSession(state_->session_id, config_.backend_schema_id)) {
       state_->grpc_session_open = true;
       LOG(INFO) << "[remote] opened gRPC session for engine " << state_->session_id
-                << " schema=" << backend_schema_id;
+                << " schema=" << config_.backend_schema_id;
     }
   } else if (state_->client) {
     state_->grpc_session_open = true;
@@ -271,45 +234,10 @@ void RemoteProcessor::SyncContextFromBackend() {
     return;
   }
 
-  RemoteContext rc;
-  if (proto.has_composition()) {
-    const auto& comp = proto.composition();
-    rc.preedit = comp.preedit();
-    rc.cursor_pos = comp.cursor_pos();
-    rc.sel_start = comp.sel_start();
-    rc.sel_end = comp.sel_end();
-    DLOG(INFO) << "[remote] context: preedit=\"" << rc.preedit
-               << "\" cursor=" << rc.cursor_pos;
-  }
-  if (proto.has_menu()) {
-    const auto& menu = proto.menu();
-    rc.page_size = menu.page_size();
-    rc.page_no = menu.page_no();
-    rc.is_last_page = menu.is_last_page();
-    rc.highlighted_candidate_index = menu.highlighted_candidate_index();
-    rc.select_keys = menu.select_keys();
-    rc.candidates.reserve(menu.candidates_size());
-    for (const auto& c : menu.candidates()) {
-      rc.candidates.push_back({c.text(), c.comment()});
-    }
-  }
-  rc.commit_text_preview = proto.commit_text_preview();
-
-  // Apply v_mode select_keys override.
-  if (rc.select_keys.empty() && !rc.preedit.empty() && rc.page_size > 0 &&
-      state_->client->HasVModeRegex()) {
-    bool is_vmode = state_->client->MatchesVMode(rc.preedit);
-    const char* alpha_keys = "abcdefghij";
-    const char* num_keys   = "1234567890";
-    const char* src = is_vmode ? alpha_keys : num_keys;
-    int n = rc.page_size > 10 ? 10 : rc.page_size;
-    rc.select_keys.assign(src, n);
-  }
-
-  if (rc.preedit.empty() && rc.candidates.empty()) {
-    state_->ClearContext();
+  if (auto snapshot = MakeRemoteContext(proto, *state_->client)) {
+    state_->SetContext(std::move(*snapshot));
   } else {
-    state_->SetContext(std::move(rc));
+    state_->ClearContext();
   }
 }
 
@@ -325,13 +253,7 @@ void RemoteProcessor::SyncCommitFromBackend() {
 void RemoteProcessor::HandleAsciiModeToggle(int keycode) {
   Context* ctx = engine_->context();
 
-  // Determine which switch style this key uses.
-  auto style = RemoteSharedState::kSwitchNoop;
-  auto it = state_->switch_key_bindings.find(keycode);
-  if (it != state_->switch_key_bindings.end()) {
-    style = it->second;
-  }
-
+  const auto style = config_.SwitchStyleFor(keycode);
   if (!state_->has_context()) {
     return;
   }
@@ -340,7 +262,7 @@ void RemoteProcessor::HandleAsciiModeToggle(int keycode) {
   // Preserve backend composition; user may switch back to Chinese later.
   // Do NOT call ctx->Clear() — ascii_composer hooked update_notifier and
   // would reset ascii_mode to false if it sees !IsComposing().
-  if (style == RemoteSharedState::kSwitchInlineAscii) {
+  if (style == AsciiSwitchStyle::InlineAscii) {
     return;
   }
 
@@ -349,7 +271,7 @@ void RemoteProcessor::HandleAsciiModeToggle(int keycode) {
   // which committed our local input_ (= the preedit text from backend).
   // That IS the raw code, so the local commit is correct.
   // Just tell the backend to discard its composition — don't double-commit.
-  if (style == RemoteSharedState::kSwitchCommitCode) {
+  if (style == AsciiSwitchStyle::CommitCode) {
     state_->client->ProcessKey(state_->session_id, 0xFF1B /* Escape */, 0);
     std::string discard;
     state_->client->GetCommit(state_->session_id, &discard);
@@ -359,7 +281,7 @@ void RemoteProcessor::HandleAsciiModeToggle(int keycode) {
 
   // A complete ConfirmCurrentSelection was handled by OnSelect. If a
   // composition remains, finish it before clearing the local snapshot.
-  if (style == RemoteSharedState::kSwitchCommitText) {
+  if (style == AsciiSwitchStyle::CommitText) {
     state_->client->ProcessKey(state_->session_id, 0x20 /* space */, 0);
     SyncCommitFromBackend();
     state_->ClearContext();
@@ -369,7 +291,7 @@ void RemoteProcessor::HandleAsciiModeToggle(int keycode) {
 
   // --- clear ---
   // Discard everything.
-  if (style == RemoteSharedState::kSwitchClear) {
+  if (style == AsciiSwitchStyle::Clear) {
     state_->client->ProcessKey(state_->session_id, 0xFF1B /* Escape */, 0);
     std::string discard;
     state_->client->GetCommit(state_->session_id, &discard);

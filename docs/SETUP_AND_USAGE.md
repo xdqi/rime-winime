@@ -69,20 +69,20 @@ cargo build --release
 
 ### 2. Build rime-remote (C++ librime plugin)
 
-Keep `src/grpc-contract-v2/proto` and `src/rime-grpc-proxy-v2/src` available beside `src/rime-remote`: the production plugin still compiles the predecessor's gRPC client. For embedded builds check the paths resolved by [CMake](../src/rime-remote/CMakeLists.txt) from the plugin directory. A copy of `rime-remote` alone is not sufficient.
+The plugin includes its own gRPC client. Keep `src/grpc-contract-v2` beside `src/rime-remote` so [CMake](../src/rime-remote/CMakeLists.txt) can generate the bindings from `proto/rime_service.proto`. A symlink from `librime/plugins/` can point to this source tree. For a plugin copied into `librime/plugins/rime-remote`, the build also checks `deps/sogou/src/grpc-contract-v2` under the directory containing `librime/`.
 
 **Standalone build** (links to system librime):
 
 ```bash
 cd src/rime-remote
 
-# CMake needs gRPC and Protobuf config packages; pkg-config supplies librime.
-cmake -B build \
-  -DCMAKE_BUILD_TYPE=Release
-
+# gRPC needs a CMake config package. Protobuf can also use FindProtobuf.
+# pkg-config supplies librime. The offline checks are optional (default OFF).
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRIME_REMOTE_BUILD_TESTS=ON
 cmake --build build
+(cd build && ctest --output-on-failure)
 
-# Output: build/librime-remote.so
+# Plugin: build/librime-remote.so
 ```
 
 **Integrated build** (as part of librime):

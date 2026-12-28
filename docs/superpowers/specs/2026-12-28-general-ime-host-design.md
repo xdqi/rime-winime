@@ -73,7 +73,7 @@ Keep three independent decisions:
 
 ### 4. Rime client and transport
 
-Make the production plugin own `src/rime-remote/src/client/grpc_client.{h,cc}`. Move the [existing implementation](../../../src/rime-grpc-proxy-v2/src/grpc_client.cc) once and let the predecessor consume those sources, not the reverse. This keeps the standalone and embedded plugin self-contained with respect to the old plugin, without a new library or duplicate clients. Each build still supplies its generated protocol headers and transport options.
+The production plugin owns the [gRPC client](../../../src/rime-remote/src/client/grpc_client.cc). Retire the superseded `rime-grpc-proxy-v2` plugin and its dedicated ARIF tooling rather than maintaining a second build against the moved sources. The client was its only remaining production dependency. The old plugin remains in Git history; the [v2 wire contract](../../../src/grpc-contract-v2/proto/rime_service.proto) and host are still in use. Standalone and embedded builds generate their own protocol headers and retain their transport options.
 
 Keep transport pooling and local-to-remote session lookup in the client. In [RemoteProcessor](../../../src/rime-remote/src/remote_processor.cc), separate schema parsing, backend snapshot conversion and Rime callbacks. Segmentor and translator read the per-engine snapshot, not the network. Preserve key and selection synchronization (`GetCommit` before `GetContext` even on an uncertain result), render reentrancy guards, external clear and ASCII switch behavior. Never retry a timed-out selection or commit its display label.
 
@@ -92,7 +92,7 @@ The editing failure and the asynchronous first-frame case expose different assum
 - Start two different real IMEs on distinct endpoints in disposable, isolated prefixes. Switch between their Rime schemas and confirm each engine's own expected conversion. Interleave compositions and verify no cross-instance commit, even when session IDs coincide.
 - Restart one instance while the other has an active composition. The unaffected instance must retain its composition and commit it exactly once. Do not assume automatic reconnection to the restarted instance.
 - Within one instance, retain the applicable [candidate and interleaved-session regressions](../../../src/ime-grpc-host-v2/tests/test_grpc_candidates.rs). Separate host session ownership from engine capability: WeType 3.0.5.10 is currently a single-active-composition case, not evidence of parallel composition support. Where editor capture applies, preserve multiline text, focus ownership and cancellation behavior. Report host-level and Rime end-to-end results separately.
-- Build the production plugin without the predecessor source tree. Verify that the predecessor still builds against the moved client in its supported layout. Test transport and shutdown on the actual target separately.
+- Build the production plugin from just the plugin and v2 contract, including symlinked and copied plugin layouts. Compare RPC order, late selection replies and session teardown against the pre-move production plugin. Test transport and shutdown on the actual target separately.
 
 ## Scope and open items
 

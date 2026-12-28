@@ -1,5 +1,5 @@
-// grpc/abseil headers first — see grpc_proxy_module.cc for rationale.
-#include "grpc_client.h"
+// Include gRPC before Rime so glog defines LOG after Abseil on macOS.
+#include "client/grpc_client.h"
 
 #include <rime/common.h>
 #include <rime/component.h>
