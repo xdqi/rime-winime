@@ -127,12 +127,9 @@ impl TsfRimeAdapter {
     ) -> Result<Self, String> {
         // Keep startup fail-fast, and avoid loading the first TIP on the RPC deadline.
         let first = Some(Worker::start(info.clone(), ui_less, wine_compat)?);
-        if wine_compat && info.clsid == super::registry::WETYPE {
-            // ActivateEx returns before WeType's external engine is ready. It can
-            // acknowledge then drop early keys. Give it a startup grace period
-            // while the first STA pumps messages, before binding the RPC port.
-            // Do not send synthetic keys or delay each additional OpenSession.
-            thread::sleep(Duration::from_secs(2));
+        if let Some(grace) = super::tip_policy::startup_grace(info.clsid, wine_compat) {
+            // Only before binding the RPC port, while the first STA pumps messages.
+            thread::sleep(grace);
         }
         Ok(Self {
             info,

@@ -1,3 +1,4 @@
+use super::tip_policy::apply_known_tip_profile_fallback;
 use windows::core::GUID;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -13,47 +14,6 @@ pub struct TipInfo {
     pub dll_path: String,
     pub lang_id: u16,
     pub profile_guid: GUID,
-}
-
-#[derive(Clone, Copy)]
-struct KnownTipProfile {
-    clsid: GUID,
-    lang_id: u16,
-    profile_guid: GUID,
-}
-
-pub(super) const GOOGLE_JA: GUID = GUID::from_u128(0xD5A86FD5_5308_47EA_AD16_9C4EB160EC3C);
-pub(super) const WETYPE: GUID = GUID::from_u128(0x86598FB9_66A2_463E_B9C2_AEB906D477AD);
-
-// Some installers under Wine register the COM class but fail to populate
-// HKLM\\Software\\Microsoft\\CTF\\TIP\\...\\LanguageProfile. Keep a tiny
-// built-in map for known TIPs whose profile GUID is fixed in upstream source.
-const KNOWN_TIP_PROFILES: &[KnownTipProfile] = &[
-    KnownTipProfile {
-        // Google Japanese Input: src/win32/base/tsf_profile.cc
-        clsid: GOOGLE_JA,
-        lang_id: 0x0411,
-        profile_guid: GUID::from_u128(0x773EB24E_CA1D_4B1B_B420_FA985BB0B80D),
-    },
-    KnownTipProfile {
-        clsid: WETYPE,
-        lang_id: 0x0804,
-        profile_guid: GUID::from_u128(0x607FDF85_FCC8_4DBD_A365_41296F980C9C),
-    },
-];
-
-fn apply_known_tip_profile_fallback(tip: &mut TipInfo) {
-    if let Some(known) = KNOWN_TIP_PROFILES
-        .iter()
-        .find(|known| known.clsid == tip.clsid)
-    {
-        if tip.lang_id == 0 || tip.lang_id == 0x0804 {
-            tip.lang_id = known.lang_id;
-        }
-        if tip.profile_guid == GUID::zeroed() {
-            tip.profile_guid = known.profile_guid;
-        }
-    }
 }
 
 /// Read a REG_SZ value from an open registry key.

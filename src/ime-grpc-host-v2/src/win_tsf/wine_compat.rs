@@ -23,7 +23,7 @@ use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, ITfCategoryMgr, ITfLangBarItemMgr, ITfThreadMgr,
 };
 
-use super::registry::{GOOGLE_JA, WETYPE};
+use super::tip_policy::{GOOGLE_JA, WETYPE};
 
 thread_local! {
     // Never move COM interfaces between the STA workers.

@@ -8,6 +8,7 @@ mod system_menu;
 pub mod text_store;
 pub mod thread_mgr_wrap;
 pub mod tip_loader;
+mod tip_policy;
 pub mod tsf_candidates;
 mod ui_less;
 mod wine_compat;
