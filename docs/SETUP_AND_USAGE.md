@@ -1,6 +1,6 @@
 # Setup and Usage Guide
 
-> How to build, configure, and run the Sogou IME gRPC Bridge.
+> How to build, configure, and run rime-winime.
 
 ---
 
@@ -10,27 +10,27 @@
 
 | Software | Version | Purpose |
 |---|---|---|
-| Rust toolchain | stable (≥ 1.78) | Build `ime-grpc-host-v2` |
+| Rust toolchain | recent stable | Build `ime-grpc-host-v2` |
 | `i686-pc-windows-gnu` target | (via `rustup`) | Cross-compile 32-bit Windows binary (for QQPinyin, Sogou 10.5b) |
-| `x86_64-pc-windows-gnu` target | (via `rustup`) | Cross-compile 64-bit Windows binary (for Sogou 16.3) |
+| `x86_64-pc-windows-gnu` target | (via `rustup`) | Cross-compile 64-bit Windows binary (IMM or TSF) |
 | CMake | ≥ 3.16 | Build `rime-remote` plugin |
 | GCC / Clang | C++17 capable | Build `rime-remote` plugin |
 | gRPC C++ | ≥ 1.50 | gRPC library and `protoc` plugin |
 | Protobuf | ≥ 3.21 | Proto compiler |
 | librime | ≥ 1.9 | Rime engine (runtime + development headers) |
 | Wine | ≥ 9.0 | Run Windows IME DLLs (32-bit and/or 64-bit prefix) |
-| Xvfb | any | Only needed for running IME installers (not for the host process) |
+| Xvfb | any | Private display for installers and graphical test cases |
 | MinGW-w64 | i686 and/or x86_64 | Cross-linker for Windows targets |
 
 ### Windows IME DLL
 
-You need a `.ime` file from one of:
+For TSF, follow the engine-specific instructions for [Sogou 16.11](TSF_SOGOU_1611.md) or [WeType and Google Japanese Input](TSF_WINE_COMPAT.md). A TIP does not require an IMM entry point. The DLL examples below are for **IMM**:
 
 | IME | Version | Arch | Installer |
 |---|---|---|---|
 | **QQPinyin** | 6.6.6304 | 32-bit | `QQPinyin_Setup_6.6.6304.400.exe` (NSIS, 7z-extractable) |
 | **Sogou 10.5b** | 10.5.0.4737 | 32-bit | `sogou_pinyin_105b_xp.exe` (Inno Setup, silent install) |
-| **Sogou 16.3** | 16.3.0.3318 | 64-bit | Community "green" (portable) package from wuyou.net; deployed via `a.bat` script (no Xvfb needed). WeType was considered but rejected — pure TSF/TIP, no IMM API. |
+| **Sogou 16.3** | 16.3.0.3318 | 64-bit | Community "green" (portable) package from wuyou.net; deployed via `a.bat` script (no Xvfb needed). |
 
 For 32-bit IMEs: place in Wine's `C:\Windows\system32\` inside a 32-bit prefix.
 For 64-bit IMEs: place in Wine's `C:\Windows\system32\` inside a 64-bit prefix.
@@ -55,7 +55,7 @@ cd src/ime-grpc-host-v2
 cargo build --release --target i686-pc-windows-gnu
 # Output: target/i686-pc-windows-gnu/release/ime-grpc-host-v2.exe
 
-# Build 64-bit Windows binary (for Sogou 16.3)
+# Build 64-bit Windows binary (IMM or TSF)
 cargo build --release --target x86_64-pc-windows-gnu
 # Output: target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe
 ```
@@ -69,12 +69,14 @@ cargo build --release
 
 ### 2. Build rime-remote (C++ librime plugin)
 
+Keep `src/grpc-contract-v2/proto` and `src/rime-grpc-proxy-v2/src` available beside `src/rime-remote`: the production plugin still compiles the predecessor's gRPC client. For embedded builds check the paths resolved by [CMake](../src/rime-remote/CMakeLists.txt) from the plugin directory. A copy of `rime-remote` alone is not sufficient.
+
 **Standalone build** (links to system librime):
 
 ```bash
 cd src/rime-remote
 
-# gRPC and Protobuf must be findable via CMake or pkg-config
+# CMake needs gRPC and Protobuf config packages; pkg-config supplies librime.
 cmake -B build \
   -DCMAKE_BUILD_TYPE=Release
 
@@ -125,35 +127,29 @@ make -C librime
 
 ## Wine Environment Setup
 
+Before starting Wine, verify [IPv4 and IPv6 isolation](#network-isolation-iptables). Use one dedicated prefix per IME. A prefix is not a network, desktop or clipboard sandbox. Do not use the following setup commands in a live prefix. Keep graphical installers and visible test editors on a private display.
+
 ### 1. Create Wine Prefix
 
-```bash
-# 32-bit prefix (for QQPinyin, Sogou 10.5b)
-export WINEPREFIX=~/.win32
-export WINEARCH=win32
-winecfg    # Initialize prefix; close the dialog
+Choose **one** example in a fresh shell, using a new, empty prefix path. Match the launcher, prefix architecture and IME. For Sogou 10.5b use a separate x86 prefix instead of the QQ Pinyin prefix.
 
-# 64-bit prefix (for Sogou 16.3)
-export WINEPREFIX=~/.wine64
-winecfg    # Initialize prefix; close the dialog
+```bash
+# QQ Pinyin x86
+export WINEPREFIX="$HOME/.wine-qqpinyin" WINEARCH=win32
+wineboot -i
+```
+
+```bash
+# Sogou 16.3 x64
+export WINEPREFIX="$HOME/.wine-sogou-163" WINEARCH=win64
+wineboot -i
 ```
 
 ### 2. Install IME DLL
 
-Xvfb is needed **only for running installers** (some require a display):
+Use an isolated installer environment for the selected IME. For Sogou 10.5b, the installer needs a display. For QQ Pinyin, extract the NSIS package into a new empty directory and place the matching `QQPinyin.ime` in the x86 prefix's `drive_c/windows/system32`. For Sogou 16.3 see the [installation example](#sogou-163-green-package-installation).
 
-```bash
-# For Sogou 10.5b (Inno Setup, needs display):
-Xvfb :99 -screen 0 1024x768x24 &
-DISPLAY=:99 wine sogou_pinyin_105b_xp.exe
-kill %1
-
-# For QQPinyin (extract from NSIS installer):
-7z x QQPinyin_Setup_6.6.6304.400.exe -o/tmp/qq
-cp /tmp/qq/Files/QQPinyin.ime ~/.win32/drive_c/windows/system32/
-```
-
-The host process itself does **NOT** require Xvfb — it uses `HWND_MESSAGE` windows that work without a display server.
+The hidden IMM host uses a message-only window. A TSF host can use a real or message-only EDIT; see [editor capture requirements](TSF_SOGOU_1611.md#multiline-input).
 
 ### 3. Suppress Wine Dialogs
 
@@ -168,7 +164,7 @@ Create `run_host.sh`:
 
 ```bash
 #!/bin/bash
-export WINEPREFIX=~/.win32
+export WINEPREFIX="$HOME/.wine-qqpinyin"
 export WINEARCH=win32
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
@@ -178,11 +174,11 @@ wine /path/to/ime-grpc-host-v2.exe \
   --ime-path "C:\\windows\\system32\\QQPinyin.ime"
 ```
 
-For 64-bit (Sogou 16.3):
+For 64-bit Sogou 16.3, use a separate wrapper and set `remote/backend_address` to `127.0.0.1:50056`:
 
 ```bash
 #!/bin/bash
-export WINEPREFIX=~/.wine64
+export WINEPREFIX="$HOME/.wine-sogou-163"
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
 
@@ -200,10 +196,15 @@ wine /path/to/ime-grpc-host-v2.exe \
 | Flag | Env Variable | Default | Description |
 |---|---|---|---|
 | `--bind` | `GRPC_BIND_ADDR` | `127.0.0.1:50051` | gRPC listen address |
+| `--ime-type` | `GRPC_IME_TYPE` | `imm` | Select `imm` or `tsf` at startup on Windows targets |
+| `--tip-clsid` | `GRPC_TIP_CLSID` | unset | TSF class ID |
+| `--tip-name` | `GRPC_TIP_NAME` | unset | TSF display name substring |
+| `--tip-dll` | `GRPC_TIP_DLL` | unset | TIP filename or full DLL path with CLSID for an unregistered TIP |
+| `--tsf-ui-less` | `GRPC_TSF_UI_LESS` | `false` | Require UI-less TSF activation and host UI elements |
+| `--tsf-wine-compat` | `GRPC_TSF_WINE_COMPAT` | `false` | Opt in to the documented x64 Wine compatibility path for WeType or Google Japanese Input |
 | `--ime-path` | `GRPC_IME_PATH` | `C:\Windows\system32\SogouPY.ime` | Path to `.ime` DLL (Wine path) |
 | `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Show the host window on a private desktop. [Headless x64 Wine TSF](TSF_SOGOU_1611.md#multiline-input) can receive pastes without this flag. |
-| `--session-timeout-sec` | `GRPC_SESSION_TIMEOUT_SEC` | `600` | Auto-destroy idle sessions (seconds) |
-| `--disable-punct-fallback` | `GRPC_DISABLE_PUNCT_FALLBACK` | `false` | Skip punctuation fallback table |
+| `--session-timeout-sec` | `GRPC_SESSION_TIMEOUT_SEC` | `600` | Parsed but unused. Explicitly destroy sessions; TSF permits 32 open sessions. |
 
 ### rime-remote Schema
 
@@ -226,10 +227,14 @@ ascii_composer:
     Shift_R: commit_code    # Right Shift: same
 ```
 
+The host ignores `remote/backend_schema_id` for engine selection. Use distinct addresses for distinct hosts. The client is pooled per address, so the first RPC timeout and subsequent changes to the V-mode regex can affect other schemas for that address.
+
 **Switch key actions:**
 - `commit_text` — commit current composition translation
 - `commit_code` — commit raw input string
-- `noop` — discard composition silently
+- `inline_ascii` — preserve the backend composition
+- `clear` — cancel the composition
+- `noop` — no mode-switch action
 
 ### librime Plugin Loading
 
@@ -275,9 +280,11 @@ rime_deployer --build
 
 ### Test Client (manual verification)
 
+The demo sends one `a` to **fixed** `http://127.0.0.1:50051` and does not close its session. Run it only with an isolated throwaway server on that port. It does not read `GRPC_SERVER_ADDR` or `--bind`.
+
 ```bash
 cd src/ime-grpc-host-v2
-cargo run --bin test-client -- --bind 127.0.0.1:50051
+cargo run --bin test-client
 ```
 
 ---
@@ -600,30 +607,37 @@ Uses librime's built-in logging. Enable via Rime configuration or `RIME_LOG_DIR`
 
 ## Running Tests
 
-### Rust Integration Tests
+### Build without running an IME
+
+From `src/ime-grpc-host-v2`, keep the default features. These commands do not execute the generated test binaries. Use `--frozen` instead of `--locked` when all dependencies are cached and downloads are not permitted.
 
 ```bash
-cd src/ime-grpc-host-v2
-
-# Run all tests (requires Windows or Wine environment with IME DLL)
-cargo test --target i686-pc-windows-gnu
-
-# Run specific test
-cargo test --target i686-pc-windows-gnu test_nihao
-
-# Tests include:
-#   test_nihao         — basic pinyin input "nihao" → candidates
-#   test_multi_commit  — multiple sequential commit cycles
-#   test_uppercase     — ASCII passthrough for capital letters
-#   test_punctuation   — Chinese punctuation mapping
-#   test_mixed_23_59   — digits + punctuation sequence "23:59"
+cargo test --locked --no-run           # Linux; requires librime development files
+cargo test-win32 --locked --no-run     # MinGW x86
+cargo test-win64 --locked --no-run     # MinGW x64
 ```
 
-### Linux-only Tests
+### Live gRPC regressions
+
+The Linux gRPC test clients require **an explicit `GRPC_SERVER_ADDR`**. Use a fresh test host, not a running user service. Confirm the endpoint, dictionary, network isolation and private prefix/desktop/clipboard first. Missing or blank addresses fail before connection. A supplied address is not checked for isolation. Use the matching engine's fixtures; these examples assume a Pinyin engine where `nihao ` commits `你好` and Chinese punctuation is enabled.
 
 ```bash
-cargo test  # uses NativeRimeBackend, no Win32 dependency
+# Set test_uri to the verified isolated host's HTTP URI in this shell.
+GRPC_SERVER_ADDR="${test_uri:?Set the test URI}" cargo test --locked --test test_grpc_punctuation -- --test-threads=1
+GRPC_SERVER_ADDR="${test_uri:?Set the test URI}" cargo test --locked --test test_grpc_candidates -- --test-threads=1
 ```
+
+Expect two punctuation regressions (conversion, repeated punctuation and editing without replay) and four shared candidate regressions on the matching fixture. `probe_punctuation_and_shift` is an ignored diagnostic, not an assertion. Run the ignored [Sogou multiline](TSF_SOGOU_1611.md#multiline-input), [WeType or Japanese conversion](TSF_WINE_COMPAT.md) test by exact name only on its designated host. Do not run all ignored tests together. Report the actual test count; zero tests is not a pass.
+
+### Direct Windows IMM test
+
+Use a dedicated Wine test runner for the matching target; none is configured by the repository. Run one case per process because the DLL is cached. `IME_PATH` is required and must be a Windows path in the disposable test prefix. The example below assumes the x86 QQ Pinyin fixture and a separately configured, isolated runner.
+
+```bash
+IME_PATH='C:\windows\system32\QQPinyin.ime' cargo test-win32 --locked --test test_imm -- --exact test_basic_nihao_commit
+```
+
+`test_basic_nihao_commit` and `test_grpc_nihao_commit` check each key-down on the same type of Pinyin fixture. Both read the commit before the context without a delay. Letters must be accepted and leave nonempty preedit without committing; Space must be accepted, commit exactly `你好` and clear the preedit. A second read must be empty. The ignored `probe_*` cases preserve the historical extra raw key-up and delay for diagnosis only. Compare `probe_basic_nihao_commit` on a fresh copy of the same fixture to investigate release handling. The Windows version probe is also ignored and is not conversion evidence.
 
 ---
 
@@ -634,9 +648,9 @@ cargo test  # uses NativeRimeBackend, no Win32 dependency
 | Server starts but no candidates returned | IME DLL not loaded or wrong path | Check `--ime-path` points to valid `.ime` file in Wine filesystem |
 | `ImeProcessKey` always returns FALSE | IME not activated | Verify `ImeSelect(himc, true)` succeeds; for Sogou, check gate byte |
 | Wine config dialog pops up on every launch | Missing `WINEDLLOVERRIDES` | Set `WINEDLLOVERRIDES="mscoree=d;mshtml=d"` |
-| `CreateWindowExW` fails | No display | This should NOT happen — host uses `HWND_MESSAGE`. If it does, start Xvfb: `Xvfb :99 &` + `DISPLAY=:99` |
+| `CreateWindowExW` fails | No display | Check the backend and window mode. Use a private display if required. |
 | gRPC connection refused | Server not running or wrong address | Verify `--bind` matches `backend_address` in schema |
-| Deadlock on key press | Win32 calls from wrong thread | Ensure `ChannelImmAdapter` is used (default in production) |
-| Punctuation not converted | IME returns empty result for punctuation | Verify `--disable-punct-fallback` is NOT set |
-| Sogou returns wrong code path | PE version mismatch (byte_3554) | Patch Wine's `kernel32.dll` PE version to 6.1.7601 (Win7 SP1) |
+| Deadlock on key press | Win32 calls from wrong thread | Check HWND ownership: IMM runs directly on the current-thread runtime; TSF uses a session STA. |
+| Punctuation not converted | IME returns empty result for punctuation | Check IME settings and actual result/character messages. No punctuation table is applied. |
+| Sogou returns wrong code path | PE version mismatch (byte_3554) | Verify engine and Wine versions against an isolated baseline. Do not patch shared Wine files. |
 | 64-bit TRANSMSG parsing errors | Wrong struct size | Use platform-correct TRANSMSG (24 bytes on 64-bit, 12 on 32-bit) |

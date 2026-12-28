@@ -1,76 +1,44 @@
 # rime-winime
 
-Use commercial Chinese IMEs (Sogou Pinyin, QQPinyin) as backends for the [Rime](https://rime.im/) input method framework — across Linux, macOS (Squirrel), and Windows (Weasel).
+Use Windows input methods with Rime frontends on Linux (fcitx5-rime or ibus-rime), macOS (Squirrel) and Windows (Weasel). The Windows IME runs in a separate host under Wine; the frontend does not load the IME DLL.
 
 ## How It Works
 
-```
-┌─────────────────────┐    gRPC     ┌─────────────────────┐
-│  Rime frontend      │◄──────────► │  ime-grpc-host-v2   │
-│  + rime-remote      │  (proto3)   │  (Rust, under Wine) │
-│  plugin (v3)        │             │                     │
-│                     │             │  Loads Win32 .ime   │
-│  fcitx5 / ibus /    │             │  via Win32 IMM API  │
-│  Squirrel / Weasel  │             └─────────────────────┘
-└─────────────────────┘
-```
+The Rime plugin forwards keys and visible-page selections over gRPC. The host uses the Windows IMM or TSF interfaces to obtain the composition, candidates and committed text. Candidate labels are for display, not a substitute for committed output.
 
-A Rime plugin (`rime-remote`) forwards keystrokes over gRPC to a Rust server (`ime-grpc-host-v2`) that loads a Windows `.ime` DLL through the Win32 IMM API. The server runs under Wine on Linux/macOS or natively on Windows. Candidates flow back to Rime for display.
+Run one configured IME per host process. Use a dedicated Wine prefix and endpoint per IME, then set `remote/backend_address` in each Rime schema. One host can serve multiple sessions; simultaneous compositions depend on the engine. See [architecture](docs/ARCHITECTURE.md).
 
 ## Components
 
-| Component | Language | Description |
-|---|---|---|
-| **rime-remote** | C++ | librime plugin (v3). Standard Processor/Segmentor/Translator pipeline. |
-| **ime-grpc-host-v2** | Rust | gRPC server. Loads `.ime` DLLs via Win32 IMM DDI. 32-bit and 64-bit targets. |
-| **grpc-contract-v2** | Protobuf | Service definition (`rime.service.v2`): `ProcessKey`, `GetContext`, `GetCommit`, etc. |
-| **rime-grpc-proxy-v2** | C++ | Predecessor plugin (v2). Monolithic Rime C API hooking. Superseded by rime-remote. |
+| Component | Role |
+|---|---|
+| [rime-remote](src/rime-remote/) | Production C++ librime plugin. Its build still uses [client sources](src/rime-grpc-proxy-v2/src/grpc_client.cc) from the superseded v2 plugin. |
+| [ime-grpc-host-v2](src/ime-grpc-host-v2/) | Rust host: IMM or TSF on Windows targets; native librime on Linux targets. |
+| [grpc-contract-v2](src/grpc-contract-v2/proto/rime_service.proto) | The six RPCs and shared messages for `rime.service.v2`. |
+| [ime-vsock-proxy](src/ime-vsock-proxy/) | Optional Linux guest relay for Weasel's Hyper-V transport. |
 
-### Supported IME DLLs
+### Windows IME examples
 
-| IME | Version | Architecture |
-|---|---|---|
-| QQPinyin | 6.6.6304 | 32-bit |
-| Sogou Pinyin (10.5b) | 10.5.0.4737 | 32-bit |
-| Sogou Pinyin (16.3) | 16.3.0.3318 | 64-bit |
+Match the host binary to the IME bitness. Versions and validation scope differ by engine; the entries below are not a cross-platform test matrix.
 
-### Supported Rime Frontends
-
-- **fcitx5-rime** / **ibus-rime** (Linux)
-- **Squirrel** (macOS)
-- **Weasel** (Windows)
-
-## Project Structure
-
-```
-rime-winime/
-├── src/
-│   ├── rime-remote/          # v3 librime plugin (production)
-│   ├── rime-grpc-proxy-v2/   # v2 librime plugin (superseded)
-│   ├── ime-grpc-host-v2/     # Rust gRPC server
-│   ├── grpc-contract-v2/     # Protobuf service definition
-│   └── reverse/              # Reverse engineering notes and POC scripts
-├── docs/                     # Technical documentation
-│   ├── LLM_CONTEXT.md        # AI assistant context manual
-│   ├── ARCHITECTURE.md       # System architecture
-│   ├── SETUP_AND_USAGE.md    # Build, deploy, and run guide
-│   ├── DEVELOPMENT_HISTORY.md# Timeline and decisions
-│   ├── GRPC_PROTOCOL.md      # gRPC protocol reference
-│   ├── REVERSE_ENGINEERING.md # Sogou DLL reverse engineering
-│   └── WIN32_IMM_INTERNALS.md# Win32 IMM API internals
-└── ...
-```
+| IME | Version | Host | Setup |
+|---|---|---|---|
+| QQ Pinyin | 6.6.6304 | x86 IMM | [IMM setup](docs/SETUP_AND_USAGE.md#wine-environment-setup) |
+| Sogou Pinyin 10.5b | 10.5.0.4737 | x86 IMM | [IMM setup](docs/SETUP_AND_USAGE.md#wine-environment-setup) |
+| Sogou Pinyin 16.3 | 16.3.0.3318 | x64 IMM | [Deployment example](docs/SETUP_AND_USAGE.md#sogou-163-green-package-installation) |
+| Sogou Pinyin 16.11 | 16.11.0.6387 | x64 TSF | [TSF host](docs/TSF_SOGOU_1611.md), [offline runtime](docs/TSF_SOGOU_1611_SLIM.md) |
+| WeType | 3.0.5.10 | x64 TSF | [Compatibility mode and session limits](docs/TSF_WINE_COMPAT.md) |
+| Google Japanese Input | 3.35.6350.0 | x64 TSF | [Compatibility mode and conversion](docs/TSF_WINE_COMPAT.md) |
 
 ## Quick Start
 
 ### Prerequisites
 
-- Rust stable (≥ 1.78) with `i686-pc-windows-gnu` and/or `x86_64-pc-windows-gnu` targets
+- Recent stable Rust with `i686-pc-windows-gnu` and/or `x86_64-pc-windows-gnu` targets
 - CMake ≥ 3.16, C++17 compiler
 - gRPC C++ and Protobuf
 - librime (≥ 1.9)
-- Wine (≥ 9.0)
-- A Windows `.ime` DLL (see table above)
+- Wine, MinGW-w64 and a matching Windows IME (see the engine-specific guides above)
 
 ### Build
 
@@ -83,18 +51,20 @@ cargo build --release --target i686-pc-windows-gnu
 cargo build --release --target x86_64-pc-windows-gnu
 
 # Rime plugin
-cd src/rime-remote
+cd ../rime-remote
 cmake -B build -DCMAKE_PREFIX_PATH=/path/to/librime
 cmake --build build
 ```
 
 ### Run
 
+This example uses an already provisioned Sogou 16.3 IMM prefix. Run from `src/ime-grpc-host-v2` after verifying [network isolation](docs/SETUP_AND_USAGE.md#network-isolation-iptables). The listener must match the [sample schema](src/rime-remote/remote.schema.yaml). For a TSF engine, use its guide above instead.
+
 ```bash
 # Terminal 1: Start the IME host under Wine
-WINEPREFIX=~/.wine64 WINEDEBUG=-all \
+WINEPREFIX="${WINEPREFIX:?Set the dedicated Sogou 16.3 prefix}" WINEDEBUG=-all \
   wine target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe \
-  --bind 127.0.0.1:50056 --ime-path "C:\\windows\\system32\\SogouPY.ime"
+  --bind 127.0.0.1:50051 --ime-path "C:\\windows\\system32\\SogouPY.ime"
 
 # Terminal 2: Deploy Rime schema and restart your frontend
 rime_deployer --build
@@ -111,7 +81,7 @@ See [docs/SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) for full setup instructio
 | [LLM_CONTEXT.md](docs/LLM_CONTEXT.md) | AI assistants | Compact context manual for code generation |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Developers | Component design, data flow, thread model |
 | [SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) | Operators | Build, configure, deploy, troubleshoot |
-| [DEVELOPMENT_HISTORY.md](docs/DEVELOPMENT_HISTORY.md) | Anyone | 10-day timeline, decisions, evolution |
+| [DEVELOPMENT_HISTORY.md](docs/DEVELOPMENT_HISTORY.md) | Anyone | Historical decisions and evolution |
 | [GRPC_PROTOCOL.md](docs/GRPC_PROTOCOL.md) | Developers | Protobuf message reference, RPC semantics |
 | [REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) | Researchers | Win32 IME DLL internals, byte_3554, IDA analysis |
 | [WIN32_IMM_INTERNALS.md](docs/WIN32_IMM_INTERNALS.md) | Developers | IMM DDI lifecycle, COMPOSITIONSTRING, Wine quirks |

@@ -43,9 +43,9 @@ Creates a new IME session on the server. Must be called before any other session
 | `session_id` | `string` | Opaque session identifier. Used in all subsequent RPCs. |
 
 **Server behavior:**
-- Creates a hidden Win32 window (HWND) and input method context (HIMC)
-- Activates the IME via `ImeSelect(himc, true)`
-- Returns an opaque ID that the IMM32 adapter does not reuse during its lifetime
+- The host chooses one backend at startup. `schema_id` is not used for routing.
+- IMM creates a window and input context and calls `ImeSelect`. TSF assigns a session worker with its own STA and document. The first TSF worker is prewarmed.
+- Windows adapters allocate increasing IDs, encoded as decimal strings. Treat them as opaque and valid only for the lifetime of that host.
 
 ---
 
@@ -80,9 +80,8 @@ Sends a key event to the IME for processing.
 
 **Server behavior:**
 - Converts Rime keysym → Win32 VK (via `rime_to_vk`)
-- Calls `ImeProcessKey()` then `ImeToAsciiEx()` if accepted
-- Pumps resulting IME messages
-- Caches composition/result strings internally (retrieved via `GetContext`/`GetCommit`)
+- IMM handles window messages and direct IME exports. TSF tests and dispatches keys via `ITfKeystrokeMgr` on the owning STA.
+- `accepted` is not a commit indication. Poll `GetCommit` and `GetContext` separately.
 
 ---
 
@@ -98,13 +97,13 @@ Retrieves the current composition state and candidate list.
 | `session_id` | `string` | Echo. |
 | `context` | `RimeContextProto` | Current composition and menu state. May be empty if no active composition. |
 
-**Typical call pattern:** Called immediately after a `ProcessKey` that returned `accepted: true`.
+**Typical call pattern:** The plugin reads `GetCommit` then `GetContext` after a forwarded key, even after rejection or timeout.
 
 ---
 
 ### GetCommit
 
-Retrieves committed text (if any) from the last key processing cycle.
+Consumes pending committed text for this session, if any.
 
 | Field | Type | Description |
 |---|---|---|
@@ -113,7 +112,7 @@ Retrieves committed text (if any) from the last key processing cycle.
 | **Response** | | |
 | `session_id` | `string` | Echo. |
 | `commit_text` | `string` | The committed text (UTF-8). Empty if no commit. |
-| `has_commit` | `bool` | `true` if text was committed in the last cycle. |
+| `has_commit` | `bool` | `true` if this read returned a pending commit. |
 
 **Server behavior:**
 - Returns `pending_commit` from the session, then clears it
@@ -135,6 +134,7 @@ Selects a candidate by index on the current page.
 
 **Server behavior:**
 - IMM32 checks the visible page, moves the native highlight and verifies the candidate list before confirming. Numeric keys are not universal selection keys.
+- TSF verifies selection before `Finalize` when using the Behavior interface, or chooses native keyboard confirmation up front. It does not retry a failed Behavior operation with keys.
 - A successful selection may commit text or advance a partial composition. A dismissed list alone is not a commit.
 - Refresh `GetCommit()` and `GetContext()` even after a declined or timed-out selection. Do not insert the display label as a substitute for committed text.
 
@@ -149,12 +149,11 @@ Tears down an IME session and frees associated resources.
 | **Request** | | |
 | `session_id` | `string` | Session ID. |
 | **Response** | | |
-| `success` | `bool` | `true` if the session was found and destroyed. |
+| `success` | `bool` | The current server returns `true` after dispatch, even for an unknown ID. |
 
 **Server behavior:**
-- Calls `ImeSelect(himc, false)` to deactivate the IME
-- Destroys the HIMC and its associated hidden HWND
-- Removes the session from the internal session map
+- IMM deselects the IME and releases its context and window.
+- TSF removes the worker and joins the STA after document cleanup.
 
 ---
 
@@ -213,7 +212,7 @@ message CompositionProto {
 message RimeContextProto {
   CompositionProto composition = 1;   // Current preedit state
   MenuProto menu = 2;                 // Current candidate list
-  string commit_text_preview = 3;     // What would be committed if Space pressed now
+  string commit_text_preview = 3;     // Optional preview, not proof of a commit
 }
 ```
 
@@ -221,67 +220,12 @@ message RimeContextProto {
 
 ## Typical Interaction Sequence
 
-```
-Client                                  Server
-  │                                       │
-  │  OpenSession(schema_id="remote")      │
-  │──────────────────────────────────────►│
-  │  OpenSessionResponse(session_id=S)    │
-  │◄──────────────────────────────────────│
-  │                                       │
-  │  ProcessKey(S, 'n', 0)                │
-  │──────────────────────────────────────►│
-  │  ProcessKeyResponse(accepted=true)    │
-  │◄──────────────────────────────────────│
-  │                                       │
-  │  GetContext(S)                         │
-  │──────────────────────────────────────►│
-  │  GetContextResponse(preedit="n",      │
-  │    candidates=["你","那","年",...])    │
-  │◄──────────────────────────────────────│
-  │                                       │
-  │  ProcessKey(S, 'i', 0)                │
-  │──────────────────────────────────────►│
-  │  ProcessKeyResponse(accepted=true)    │
-  │◄──────────────────────────────────────│
-  │                                       │
-  │  GetContext(S)                         │
-  │──────────────────────────────────────►│
-  │  GetContextResponse(preedit="ni",     │
-  │    candidates=["你","泥","尼",...])    │
-  │◄──────────────────────────────────────│
-  │                                       │
-  │  ... (more keystrokes) ...            │
-  │                                       │
-  │  ProcessKey(S, Space, 0)              │
-  │──────────────────────────────────────►│
-  │  ProcessKeyResponse(accepted=true)    │
-  │◄──────────────────────────────────────│
-  │                                       │
-  │  GetCommit(S)                         │
-  │──────────────────────────────────────►│
-  │  GetCommitResponse(commit="你好",     │
-  │    has_commit=true)                   │
-  │◄──────────────────────────────────────│
-  │                                       │
-  │  DestroySession(S)                    │
-  │──────────────────────────────────────►│
-  │  DestroySessionResponse(success=true) │
-  │◄──────────────────────────────────────│
-```
+For a Pinyin engine with `你好` as the first candidate:
 
----
+1. `OpenSession` returns a session ID. Use that ID on the same endpoint for every following call.
+2. For each character in `nihao`, send `ProcessKey`, then `GetCommit` (normally empty) and `GetContext` (updated composition and visible menu).
+3. Send `ProcessKey` for Space **or** `SelectCandidateOnCurrentPage` with index 0 for a click. Do not send both.
+4. `GetCommit` returns `has_commit=true` and `commit_text="你好"` on a complete conversion. Refresh `GetContext`. A second commit read without new output is empty. If the engine only advanced a composition, continue with the new context.
+5. `DestroySession` when done. The CLI parses `--session-timeout-sec` but there is no idle cleanup.
 
-## Protocol Design Notes
-
-1. **Stateful sessions** — Each `OpenSession` allocates server-side resources (HWND, HIMC). Clients MUST call `DestroySession` when done. The server has a configurable idle timeout (`--session-timeout-sec`) as a safety net.
-
-2. **Context is pull-based** — The server does not push context updates. The client must call `GetContext` after each `ProcessKey` that returns `accepted: true`.
-
-3. **Commit is separate from context** — Committed text is retrieved via `GetCommit`, not embedded in `GetContext`. This avoids ambiguity when the IME commits AND starts a new composition in the same keystroke.
-
-4. **Keysyms, not VK codes** — The protocol uses Rime/XKB keysyms because the client (rime-remote) runs in a Linux Rime environment. The server is responsible for converting to Win32 VK codes.
-
-5. **One session, one IME context** — Each session maps to exactly one HWND+HIMC pair. Multiple concurrent sessions are supported (e.g., multiple editor windows).
-
-6. **No streaming** — All RPCs are unary. This simplifies error handling and matches the synchronous nature of key event processing.
+All RPCs are unary. The sequence is not a transaction and clearing a pending commit does not guarantee delivery after a lost response. See [architecture](ARCHITECTURE.md) for backend-specific ownership and cancellation.

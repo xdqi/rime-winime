@@ -1,316 +1,54 @@
-# System Architecture
+# System architecture
 
-> Current-state architecture of the Sogou IME gRPC Bridge.
-> No historical context — see `DEVELOPMENT_HISTORY.md` for the journey.
+`rime-winime` connects a native Rime frontend to a Windows input method. The [Rime plugin](../src/rime-remote/) owns the frontend integration. A separate [Rust host](../src/ime-grpc-host-v2/src/main.rs) runs the IME under Wine. They communicate using the six unary RPCs in [rime.service.v2](../src/grpc-contract-v2/proto/rime_service.proto).
 
----
+## Deployment and backend selection
 
-## Overview
+Run **one configured IME per host process**, with a dedicated writable Wine prefix per IME. For example, a Pinyin schema and a Japanese schema can set different `remote/backend_address` values. Each host selects its engine once at startup. `OpenSession.schema_id` does not select a DLL, TIP or process. Multiple frontend engines can have separate sessions on one host.
 
-The system runs closed-source Windows IME engines on any platform by combining three technologies:
-
-1. **Wine** (Linux/macOS) or **native Windows** — executes the Windows IME DLL
-2. **gRPC** — bridges Rime input framework to the IME host over TCP
-3. **librime plugin** — integrates into Rime frontends: **Weasel** (Windows), **Squirrel** (macOS), or **fcitx5-rime / ibus-rime** (Linux)
-
-The system runs across two processes connected by gRPC. The plugin side (rime-remote, v3) is a clean refactor of the earlier rime-grpc-proxy-v2 (v2), which used Rime C API hooking. The host side (ime-grpc-host-v2) supports both 32-bit and 64-bit IME DLLs:
-
-| IME DLL | Architecture | Host Target | Wine Prefix |
-|---|---|---|---|
-| QQPinyin 6.6 | 32-bit | `i686-pc-windows-gnu` | `.wine32` |
-| Sogou 10.5b (XP edition) | 32-bit | `i686-pc-windows-gnu` | `.wine32` |
-| Sogou 16.3 | 64-bit (PE32+) | `x86_64-pc-windows-gnu` | `.wine64` |
-
----
-
-## Layered Architecture
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│                         User Application                             │
-│                    (terminal, editor, browser)                        │
-└─────────────────────────────┬────────────────────────────────────────┘
-                              │ XIM / IBus / Fcitx5 protocol
-┌─────────────────────────────▼────────────────────────────────────────┐
-│                     Rime Frontend Framework                           │
-│                  (ibus-rime / fcitx5-rime / etc.)                     │
-└─────────────────────────────┬────────────────────────────────────────┘
-                              │ librime C API
-┌─────────────────────────────▼────────────────────────────────────────┐
-│                        librime Engine                                 │
-│  ┌─────────────┐  ┌──────────────────┐  ┌──────────────────────┐     │
-│  │ ascii_       │  │ RemoteProcessor  │  │ RemoteSegmentor      │     │
-│  │ composer     │  │ (key dispatch)   │  │ (tag = "remote")     │     │
-│  └─────────────┘  └──────┬───────────┘  └──────────────────────┘     │
-│                          │                                            │
-│  ┌───────────────────────▼──────────────────────────────────────┐    │
-│  │                  SharedState (per engine)                      │    │
-│  │  - GrpcImeClientV2 (gRPC stub, singleton per address)        │    │
-│  │  - remote_session_id                                          │    │
-│  │  - cached RimeContextProto                                    │    │
-│  │  - v_mode_regex, pending_commit                               │    │
-│  └───────────────────────┬──────────────────────────────────────┘    │
-│                          │                                            │
-│  ┌───────────────────────▼──────────────────────────────────────┐    │
-│  │               RemoteTranslator                                │    │
-│  │  reads cached_context → generates Rime candidates             │    │
-│  └──────────────────────────────────────────────────────────────┘    │
-│                      rime-remote plugin                               │
-└─────────────────────────────┬────────────────────────────────────────┘
-                              │ gRPC (rime.service.v2)
-                              │ TCP :50051
-┌─────────────────────────────▼────────────────────────────────────────┐
-│                   ime-grpc-host-v2 (Rust process)                     │
-│  ┌──────────────────────────────────────────────────────────────────┐│
-│  │                     RimeServerImpl                                ││
-│  │               (tonic gRPC service handler)                        ││
-│  │                                                                   ││
-│  │  dispatch to:                                                     ││
-│  │  ┌────────────────────┐     ┌──────────────────────────────────┐ ││
-│  │  │  NativeRimeBackend │     │          ImmRimeAdapter          │ ││
-│  │  │  (Linux only)      │     │  ┌────────────────────────────┐  │ ││
-│  │  │  Links librime     │ OR  │  │    ChannelImmAdapter       │  │ ││
-│  │  │  C FFI             │     │  │    (async ↔ sync bridge)   │  │ ││
-│  │  └────────────────────┘     │  └──────────┬─────────────────┘  │ ││
-│  │                             │             │ channel             │ ││
-│  │                             │  ┌──────────▼─────────────────┐  │ ││
-│  │                             │  │  Dedicated Win32 Thread    │  │ ││
-│  │                             │  │  - WinImmSession (HWND,    │  │ ││
-│  │                             │  │    HIMC per session)        │  │ ││
-│  │                             │  │  - ImeProcessKey()          │  │ ││
-│  │                             │  │  - ImeToAsciiEx()           │  │ ││
-│  │                             │  │  - ImmGetCompositionString()│  │ ││
-│  │                             │  │  - ImmGetCandidateList()    │  │ ││
-│  │                             │  └──────────┬─────────────────┘  │ ││
-│  │                             │             │ Win32 IMM DDI       │ ││
-│  │                             └─────────────┼────────────────────┘ ││
-│  └───────────────────────────────────────────┼──────────────────────┘│
-│                                              │                       │
-│  ┌───────────────────────────────────────────▼──────────────────────┐│
-│  │                    IME DLL (under Wine)                           ││
-│  │           QQPinyin.ime / SogouPY.ime / WINABC.ime                ││
-│  └──────────────────────────────────────────────────────────────────┘│
-│                   Wine / Windows 32-bit process                       │
-└──────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Component Responsibilities
-
-### rime-remote (v3, C++ librime plugin)
-
-| Component | Role |
-|---|---|
-| `RemoteProcessor` | Intercepts key events from the Rime engine. Forwards them via gRPC `ProcessKey()`. On accept, fetches context/commit. Handles ASCII mode toggle locally (no RPC). |
-| `RemoteSegmentor` | Tags the entire input as a single `"remote"` segment so the default Rime segmentors do not interfere. |
-| `RemoteTranslator` | Reads the cached `RimeContextProto` from `RemoteSharedState` and converts each candidate into a Rime `SimpleCandidate` with appropriate select keys. |
-| `RemoteSharedState` | Per-engine state. Caches the gRPC client stub, session ID, context, and runtime flags. All three components coordinate through this via `RemoteStateRegistry`. |
-| `GrpcImeClientV2` | Thread-safe gRPC client stub. One instance shared across all engines targeting the same backend address. Created once, destroyed at module unload. |
-
-**Predecessor note:** `rime-grpc-proxy-v2` (v2) used Rime C API hooking — a single `grpc_proxy_module.cc` that intercepted `process_key`, `get_context`, `get_commit` etc. at the function-pointer level. This had fundamental limitations: `GrpcKeyEventProcessor` returned `kNoop` for all keys, ascii_composer never ran, and a stdbool ABI workaround was needed for Squirrel (macOS). `rime-remote` (v3) replaces this with proper Rime pipeline components.
-
-### ime-grpc-host-v2 (Rust gRPC server)
-
-| Component | Role |
-|---|---|
-| `RimeServerImpl` | tonic gRPC service implementation. Receives RPC calls, acquires backend mutex, delegates to the active `RimeBackend` implementation. |
-| `RimeBackend` (trait) | Async interface with 6 methods matching the 6 RPC calls. Two implementations: `NativeRimeBackend` (Linux) and `ImmRimeAdapter` (Windows/Wine). |
-| `NativeRimeBackend` | Linux-only. Loads librime via C FFI, creates sessions via `RimeCreateSession()`, processes keys, queries context. Used for testing without Wine. |
-| `ImmRimeAdapter` | Windows/Wine. Loads a `.ime` DLL and manages sessions as HWND+HIMC pairs. Converts Rime keysyms to Win32 VK codes, calls IME DDI functions, parses composition/candidate structures. |
-| `ChannelImmAdapter` | Wraps `ImmRimeAdapter` to enforce thread affinity. All Win32 calls are dispatched to a dedicated thread via `tokio::sync::oneshot` channels. |
-| `WinImmSession` | Represents an active IME session. Each session owns a hidden message-only window (HWND) and an input method context (HIMC). |
-| `ImeFunctions` | Struct of function pointers loaded from the IME DLL: `ImeProcessKey`, `ImeToAsciiEx`, `ImeSelect`, `NotifyIME`, etc. |
-
----
-
-## Data Flow
-
-### Keystroke Processing (Happy Path)
-
-```
-User types 'n' → Application → Rime Frontend → librime engine
-  → RemoteProcessor::ProcessKeyEvent(key='n', mask=0)
-    → GrpcImeClientV2::ProcessKey(session_id, keycode=0x6e, mask=0)
-      → [gRPC] → RimeServerImpl::process_key()
-        → ImmRimeAdapter::process_key(session_id, 0x6e, 0)
-          → rime_to_vk(0x6e) → VK_N, not shifted
-          → ImeProcessKey(himc, VK_N, lParam) → TRUE (accepted)
-          → ImeToAsciiEx(VK_N, ...) → [WM_IME_COMPOSITION]
-      ← returns ProcessKeyResponse { accepted: true }
-    → GrpcImeClientV2::GetContext(session_id)
-      → [gRPC] → RimeServerImpl::get_context()
-        → ImmRimeAdapter::get_context(session_id)
-          → ImmGetCompositionString(himc, GCS_COMPSTR) → "n"
-          → ImmGetCandidateList(himc, 0) → ["你", "那", "年", ...]
-      ← returns GetContextResponse { context: { composition: { preedit: "n" }, menu: { candidates: [...] } } }
-    → cache context in SharedState
-    ← return kAccepted
-
-Engine proceeds to segmentation
-  → RemoteSegmentor::Proceed() → tags input as "remote"
-
-Engine proceeds to translation
-  → RemoteTranslator::Query(segment "remote")
-    → reads SharedState.cached_context
-    → creates SimpleCandidate for each candidate: "你", "那", "年", ...
-    ← returns Translation with all candidates
-
-Rime Frontend displays candidates to user
-```
-
-### Candidate Selection
-
-```
-User presses '1' to select first candidate
-  → RemoteProcessor::ProcessKeyEvent(key='1')
-    → GrpcImeClientV2::SelectCandidate(session_id, index=0)
-      → [gRPC] → RimeServerImpl::select_candidate()
-        → ImmRimeAdapter::select_candidate(session_id, 0)
-          → NotifyIME(himc, NI_SELECTCANDIDATESTR, ...)
-      ← returns SelectCandidateResponse { success: true }
-    → GrpcImeClientV2::GetCommit(session_id)
-      ← returns "你"
-    → engine->CommitText("你")
-    ← return kAccepted
-```
-
-### Session Lifecycle
-
-```
-Rime engine creates new session (e.g., user opens input in app)
-  → RemoteProcessor::Initialize(engine)
-    → GrpcImeClientV2::OpenSession(rime_session_id, schema_id)
-      → [gRPC] → RimeServerImpl::open_session()
-        → ImmRimeAdapter::open_session()
-          → CreateWindowExW(hidden message window)
-          → ImeInquire() + ImeSelect(himc, true)
-      ← returns session_id (UUID)
-    → store session_id in SharedState
-
-Rime engine destroys session
-  → RemoteProcessor::~RemoteProcessor()
-    → GrpcImeClientV2::DestroySession(session_id)
-      → [gRPC] → RimeServerImpl::destroy_session()
-        → ImmRimeAdapter::destroy_session(session_id)
-          → ImeSelect(himc, false)
-          → ImmDestroyContext(himc)
-          → DestroyWindow(hwnd)
-```
-
----
-
-## Thread Model
-
-### rime-remote (C++ side)
-
-Runs in the main librime thread. All gRPC calls are **synchronous** (blocking) with a configurable timeout (`rpc_timeout_ms`, default 200ms). This is acceptable because librime's key processing is inherently synchronous.
-
-### ime-grpc-host-v2 (Rust side)
-
-```
-┌─────────────────────────────────────────────────┐
-│              tokio async runtime                 │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐      │
-│  │ gRPC     │  │ gRPC     │  │ gRPC     │      │
-│  │ handler  │  │ handler  │  │ handler  │ ...  │
-│  │ task     │  │ task     │  │ task     │      │
-│  └────┬─────┘  └────┬─────┘  └────┬─────┘      │
-│       │              │              │             │
-│       │    ChannelImmAdapter        │             │
-│       │    (oneshot channels)       │             │
-│       │              │              │             │
-└───────┼──────────────┼──────────────┼─────────────┘
-        │              │              │
-        ▼              ▼              ▼
-┌─────────────────────────────────────────────────┐
-│          Dedicated Win32 Thread                  │
-│  - Owns all HWNDs and HIMCs                     │
-│  - Runs Win32 message pump                      │
-│  - Processes all IMM DDI calls sequentially      │
-│  - Responds via oneshot channel send             │
-└─────────────────────────────────────────────────┘
-```
-
-- **Why a dedicated thread?** Win32 IMM functions are thread-affine. The HWND must be owned by the calling thread, and message dispatch (DispatchMessage) only works on the owning thread.
-- **Why channels?** Tokio's async runtime uses a thread pool. We cannot guarantee which thread a gRPC handler runs on. The `ChannelImmAdapter` serializes all Win32 calls through a single thread.
-
----
-
-## Configuration
-
-### rime-remote
-
-**`remote.schema.yaml`** (placed in Rime user directory):
-
-```yaml
-schema:
-  schema_id: remote
-  name: "Remote IME"
-
-engine:
-  processors:
-    - ascii_composer
-    - remote_processor
-  segmentors:
-    - remote_segmentor
-  translators:
-    - remote_translator
-
-remote_processor:
-  backend_address: "127.0.0.1:50051"
-  rpc_timeout_ms: 200
-  v_mode_preedit_regex: "^v\\d"
-  ascii_composer:
-    switch_key:
-      Shift_L: commit_text    # Left Shift → commit and toggle ASCII
-      Shift_R: noop            # Right Shift → discard and toggle ASCII
-```
-
-### ime-grpc-host-v2
-
-**CLI arguments:**
-
-```
-ime-grpc-host-v2 --bind 127.0.0.1:50051 --ime-path "C:\windows\system32\QQPinyin.ime"
-```
-
-| Flag | Default | Description |
+| Build and option | Backend | State per session |
 |---|---|---|
-| `--bind` | `127.0.0.1:50051` | gRPC listen address |
-| `--ime-path` | (required) | Path to Windows `.ime` DLL |
+| Windows binary, `--ime-type imm` (default) | [ImmRimeAdapter](../src/ime-grpc-host-v2/src/win_imm/mod.rs) | Window, input context (HIMC), page tracking and pending text |
+| Windows binary, `--ime-type tsf` | [TsfRimeAdapter](../src/ime-grpc-host-v2/src/win_tsf/worker.rs) | A single-threaded COM apartment (STA), text input processor (TIP), document, text store, EDIT, candidates and pending text |
+| Non-Windows binary | [NativeRimeBackend](../src/ime-grpc-host-v2/src/backend/native.rs) | A native librime session; attempts to select `luna_pinyin`. Candidate selection RPC returns false. This does not exercise Windows IMEs. |
 
-**Environment variables (Wine):**
+The host binary must match the bitness of the loaded IME, not the frontend. The default listener is `127.0.0.1:50051`. The C++ client uses insecure gRPC over TCP unless built with the optional Weasel Hyper-V transport and given a `hvsock:` address. The Linux guest [VSOCK relay](../src/ime-vsock-proxy/README.md) forwards bytes to loopback TCP; its defaults use port 50056. It does not select an IME or launch Wine.
 
-```bash
-export WINEPREFIX=~/.win32
-export WINEARCH=win32
-export WINEDEBUG=-all
-export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
-export DISPLAY=:99                # Xvfb virtual display
-```
+The host does not provision or enforce isolation. Separate prefixes do not guarantee private displays, clipboards or network policies. Restrict access to each listener and apply [outbound isolation](SETUP_AND_USAGE.md#network-isolation-iptables) before installation. For editor capture, also isolate the desktop and clipboard.
 
----
+## Frontend and session lifetime
 
-## Deployment Topology
+[RemoteProcessor](../src/rime-remote/src/remote_processor.cc) reads the [schema](../src/rime-remote/remote.schema.yaml), opens or reuses a session and registers [RemoteSharedState](../src/rime-remote/src/shared_state.h) by `Engine*`. The local engine key is not the wire ID. [GrpcImeClientV2](../src/rime-grpc-proxy-v2/src/grpc_client.cc) maps local keys to remote IDs per endpoint. Although the v2 plugin itself is superseded, [the v3 build](../src/rime-remote/CMakeLists.txt) still compiles this client from its source tree.
 
-```
-┌──────────────── Linux Host ─────────────────────┐
-│                                                  │
-│  ┌──────────────┐     ┌──────────────────────┐  │
-│  │ Rime Frontend│     │ Xvfb :99             │  │
-│  │ (fcitx5-rime)│     │ (virtual display)    │  │
-│  └──────┬───────┘     └──────────────────────┘  │
-│         │                                        │
-│  ┌──────▼───────┐     ┌──────────────────────┐  │
-│  │ librime      │     │ Wine wrapper script  │  │
-│  │ + rime-remote│────►│ wine ime-grpc-host-  │  │
-│  │   plugin     │:5005│ v2.exe               │  │
-│  └──────────────┘  1  │ --bind 127.0.0.1:50051 │  │
-│                       │ --ime-path QQPinyin  │  │
-│                       └──────────────────────┘  │
-│                                                  │
-└──────────────────────────────────────────────────┘
-```
+RPCs are synchronous. The first client for an address sets the deadline for each call (200 ms fallback; the example schema specifies 1000 ms). The V-mode regex is also on that client: another schema using the same address can replace it. The rendered composition and menu are per engine.
 
-Both processes run on the same machine. The gRPC channel uses TCP on localhost. The Wine process is headless (Xvfb provides a virtual X display for Wine's internal needs).
+The processor disconnects notifiers, unregisters the state and destroys its session on teardown. Module finalization calls `ShutdownAll` while gRPC is still available. The client destructor avoids RPCs during DLL unload. The host parses `--session-timeout-sec` but does not expire idle sessions. A lost client can leave resources allocated. Treat IDs as opaque and local to the issuing host's lifetime.
+
+## Input and output
+
+1. `ascii_composer` precedes the remote processor. The processor checks mode changes before skipping releases, modifier-only events and ASCII input. For example, `commit_code` keeps the locally committed preedit and cancels the backend rather than committing twice. An external clear also cancels and drains the remote composition.
+2. A forwarded key goes through `ProcessKey` with a Rime/XKB keysym and modifier mask. Clicking a Rime candidate instead reaches `OnSelect`, which passes its visible-page index to `SelectCandidateOnCurrentPage`. A typed digit is still a key, not a selection RPC.
+3. Both paths poll **`GetCommit` then `GetContext`**, even on rejection or timeout. A request may already have reached the engine. Do not retry a selection or insert its display label. `GetCommit` consumes pending text, not the highlighted candidate. A second read with no new result is empty; this does not guarantee delivery after a lost response.
+4. The plugin commits returned text through Rime and caches a `RemoteContext`. For ordinary keys it returns `kNoop` if the key was not accepted and the preedit did not change. Rendering guards prevent a local clear during refresh from cancelling the IME. The segmentor tags the input `remote`; the translator reads a stable candidate snapshot without making RPCs.
+
+## Thread model and native behavior
+
+[The server](../src/ime-grpc-host-v2/src/server.rs) runs on Tokio's current-thread runtime. Each RPC holds the backend mutex while awaiting one [RimeBackend](../src/ime-grpc-host-v2/src/backend/mod.rs) method. This does not lock a whole sequence of RPCs or stop native work when an RPC is cancelled.
+
+### IMM
+
+The executable calls the adapter directly, not through `channel_adapter.rs`. The DLL entry points are cached process-wide. Each [session](../src/ime-grpc-host-v2/src/win_imm/session.rs) normally uses a message-only window; `--show-window` opts into a top-level window with an EDIT target when available. The adapter switches the active context and filters queued messages by session window.
+
+`process_key` maps keysyms and modifiers. `process_vk` sends the window message, runs the IMM translation path, pumps messages, then calls the IME's direct `ImeProcessKey` and, if consumed, `ImeToAsciiEx`. A key-down also sends a window key-up. Within a batch, result text takes precedence over character messages. The adapter does not synthesize Chinese punctuation. Context and commit reads can harvest more messages.
+
+Candidate confirmation verifies the native highlight and visible list before Space. Return is only used for a consumed Space that left the composition and menu unchanged. A partial selection can succeed without final text.
+
+### TSF
+
+The [worker](../src/ime-grpc-host-v2/src/win_tsf/worker.rs) prewarms the first STA and limits open sessions to 32. Only owned requests and results cross the queue. The owning thread creates and tears down the document and TIP, pumps messages and handles keys. Per-session COM objects do not guarantee that an external engine supports parallel compositions: see the [WeType and Google Japanese Input limits](TSF_WINE_COMPAT.md).
+
+The host tests keys through `ITfKeystrokeMgr`. [Candidate snapshots](../src/ime-grpc-host-v2/src/win_tsf/tsf_candidates.rs) translate page-local indices into absolute offsets. Where supported, the host sets and verifies selection before `Finalize`. Otherwise it can choose keyboard navigation up front, including for WeType. It does not retry a failed Behavior operation with keys.
+
+[TextStore](../src/ime-grpc-host-v2/src/win_tsf/text_store.rs) output is authoritative. Some TIPs paste into the focused EDIT instead. The host prepares that editor before a tested key-down during composition and accepts only text from that handled key after composition ends. It never reads the clipboard directly. See [headless and visible editor requirements](TSF_SOGOU_1611.md#multiline-input).
+
+The process-wide desktop permit travels with a queued job even when its RPC waiter is cancelled. Document creation and destruction also pump messages and need exclusion. While another job holds the permit, idle STAs service synchronous sends without dispatching queued timers that could restore the clipboard mid-paste. This lock does not protect other processes.

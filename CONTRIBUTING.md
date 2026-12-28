@@ -9,7 +9,8 @@ See [docs/SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) for prerequisites and bui
 - `src/rime-remote/` — C++ librime plugin (v3, production). Modify this for plugin-side changes.
 - `src/ime-grpc-host-v2/` — Rust gRPC server. Modify this for host-side changes.
 - `src/grpc-contract-v2/` — Protobuf definitions. Changes here require rebuilding both sides.
-- `src/rime-grpc-proxy-v2/` — Predecessor v2 plugin. Kept for reference; not actively maintained.
+- `src/rime-grpc-proxy-v2/` — Predecessor v2 plugin. The plugin is superseded, but `src/grpc_client.{h,cc}` is still compiled by `rime-remote`.
+- `src/ime-vsock-proxy/` — Optional Linux guest transport relay.
 - `src/reverse/` — Reverse engineering notes and proof-of-concept scripts.
 - `docs/` — Technical documentation (see README for index).
 
@@ -21,14 +22,17 @@ See [docs/SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) for prerequisites and bui
 
 ## Testing
 
-```bash
-# Rust tests (requires Wine + IME DLL)
-cd src/ime-grpc-host-v2
-cargo test --target i686-pc-windows-gnu
+From the host crate, build without launching a Windows runner or connecting to a service:
 
-# Rust tests (Linux-only, NativeRimeBackend)
-cargo test
+```bash
+cd src/ime-grpc-host-v2
+cargo check --locked --lib
+cargo test --locked --no-run
+cargo test-win32 --locked --no-run
+cargo test-win64 --locked --no-run
 ```
+
+Native linking requires librime. With dependencies cached, `--frozen` also prevents Cargo downloads. A build is not an IME regression run. For real tests use the [isolated test instructions](docs/SETUP_AND_USAGE.md#running-tests). Do not run a blanket test command against a production prefix or listener.
 
 ## Documentation
 

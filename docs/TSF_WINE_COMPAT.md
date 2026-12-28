@@ -23,8 +23,8 @@ wine /app/ime-grpc-host-v2.exe --ime-type tsf --tsf-ui-less --tsf-wine-compat \
 在同一隔离网络下运行与服务对应的一条 Linux 测试。用独立测试词库，候选排序会随使用改变。
 
 ```sh
-cargo test --locked --test test_grpc_candidates -- --ignored --exact wetype_mouse_confirmation_clears_the_native_engine
-cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_conversion_replaces_the_same_composition
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact wetype_mouse_confirmation_clears_the_native_engine
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_conversion_replaces_the_same_composition
 ```
 
 ## 兼容范围
