@@ -128,6 +128,16 @@ The editing failure and the asynchronous first-frame case expose different assum
 - **Readiness and cancellation.** Keep adaptive observation on the document's STA. Use actual text, composition and UI events; restore conservative handling after late changes, lack of synchronous evidence or idle. Neither the first edit nor a nonempty menu guarantees a final snapshot. An empty first frame is not proof of native idle, and a failed read is not an empty frame. Test external clear while output is pending and prevent a stale refresh from crossing a key, session or schema change. Choose thresholds and any refresh mechanism from paired results, not from the prototype constants. No unconditional removal of the existing wait in a refactor.
 - **Selection.** A Japanese selection can change preedit without finalizing it. Compare keyboard, candidate click, subsequent Return, and cancellation separately. Never replay a selection, synthesize commit text or silently append Return to make a test pass.
 
+### TSF readiness decision (2026-12-28)
+
+Separate the **first native edit** from **settling subsequent updates** in the shared Windows TSF adapter. The [stage 7 trials](../plans/2026-12-28-general-ime-host.md#stage-7-tsf-readiness-investigation-2026-12-28) support this direction, not production thresholds. Keep the existing fixed wait until the implementation is validated. Neither Linux transport nor the Rime schema chooses a delay.
+
+1. Keep evidence and wait history on the document STA. Only consider shortening the wait for an accepted, unmodified lowercase ASCII letter that synchronously wrote changed, nonempty composing text. An edit callback, UI event or quiet interval cannot substitute for that write. Leave activation, confirmation, selection, nonletter and key-up handling alone.
+2. Missing evidence puts that document on conservative waits and stops training. A write during the next key can still belong to the previous key. Neither idle time, another synchronous-looking key nor an empty read clears the hold. A peer document must keep its own history.
+3. Restart cold after a later native composition end and an inactive, empty document with no menu or pending text. Check recovery on context reads and before the next down: external clear can send Escape and read only the commit. Treat failed observations as unknown. Discard state on document destruction. Retrain only on clean evidence; fall back after idle or unexpected later revisions. Never skip the STA message pump.
+
+Validate against fixed and shadow controls, including active peers, cancellation without a context read, delayed menu revisions and exact commits. A longer first-edit wait also occupies the shared desktop permit; its bound and effect on peers remain open. Defer WeType-specific first-frame, cancellation, stability and multi-composition fixes. Preserve the counterexamples, not a vendor exception or a claim that a timer solves invisible cancellation.
+
 ## Acceptance for a future refactor
 
 - Start two different real IMEs on distinct endpoints in disposable, isolated prefixes. Switch between their Rime schemas and confirm each engine's own expected conversion. Interleave compositions and verify no cross-instance commit, even when session IDs coincide.
