@@ -8,6 +8,11 @@ use core::{
     slice, str,
 };
 
+/// Only bounded explicit policies cross the optional preparation ABI.
+pub const fn valid_heap_cutoff(bytes: u32) -> bool {
+    matches!(bytes, 16 | 40 | 64 | 128 | 256)
+}
+
 pub const IMM: u32 = 1;
 pub const TSF: u32 = 2;
 pub const VISIBLE: u32 = 1;
@@ -160,6 +165,9 @@ const _: () = {
 macro_rules! signatures {
     ($abi:literal) => {
         pub type Abi = unsafe extern $abi fn() -> u64;
+        // Optional counters: high 32 bits = routed allocations, low = fallbacks.
+        pub type HeapStats = unsafe extern $abi fn() -> u64;
+        pub type PrepareHeap = unsafe extern $abi fn(u32) -> i32;
         pub type Start = unsafe extern $abi fn(*const Options) -> i32;
         pub type Key = unsafe extern $abi fn(u64, u32, u32) -> i64;
         pub type Observe = unsafe extern $abi fn(*mut c_void, *const Snapshot) -> i32;

@@ -62,6 +62,23 @@ The [Makefile](../src/ime-grpc-host-v2/Makefile) uses frozen release builds and 
 
 For manual TCP rollback, stop the host, wait for its listener and private prefix to be released, and explicitly reopen clients. `cargo fetch --locked` then `make exe` builds `target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe`; use `make exe BITS=32` for `i686-pc-windows-gnu`. Run it via `wine` with the same IME options. Plain `cargo build --release` on Linux still builds the native librime test backend, not a Windows IME host. No installer, service or prefix is migrated automatically.
 
+#### Experimental Winelib heap routing
+
+Normal builds need no additional source and use native Windows heaps. To build the [optional routing layer](superpowers/specs/2026-12-29-winelib-heap-routing-design.md), supply an absolute path to trusted **mimalloc 3.0.1** sources with `include/`, `src/static.c` and `LICENSE`. The tested Debian `3.0.1+ds` orig archive has SHA-256 `d00894960015ab2eecd0a8c738462796d6ef9ec2ec9c3f734eb85d1e57eb1ae3`. Build from the host directory, not the extracted source tree. The optional build also requires Clang with MinGW target support (tested with Clang 19), matching MinGW headers, `ar` and GCC. Clang compiles the allocator with native PE TLS rather than GCC's emulated thread storage. The companion links mimalloc statically without CRT replacement or `MIMALLOC_*` environment tuning, and pins the Rust interception dependency in its lockfile. Include all third-party notices when redistributing.
+
+```bash
+export MIMALLOC_SRC=/absolute/path/to/mimalloc-3.0.1
+cargo fetch --locked --manifest-path companion/Cargo.toml
+make heap-control           # builds host64 and heap-control64; does not run Wine
+make heap-control BITS=32   # builds host32 and heap-control32
+```
+
+Only in the [isolated test environment](#running-tests), mount the matching `heap-control64` or `heap-control32` directory as `/app`. Run `wine /app/control.exe busy` to check rejection with another Windows thread present, then `wine /app/control.exe` in a fresh process. Require `heap busy control: PASS` and `heap control: PASS`, both exiting 0. The test uses separate producer and consumer DLLs, heap walking, wrong-owner and failed resize controls, concurrent readers, worker exit, private heap reuse, pressure and migration. Do not ship the test directory.
+
+For a trial, append `--ime-heap 40` to the normal Winelib service arguments in a **fresh isolated process**. `auto` currently has no qualified combinations; it and `off` both leave the native entries untouched. Explicit modes require Wine reporting `12.0-rc3`, an otherwise idle Windows owner thread and a routing-enabled companion. They fail startup on missing support. The version check is not a compatibility guarantee. A 32 MiB exclusive virtual arena serves selected allocations on ordinary heaps. On pressure new allocations can fall back to Wine. The launcher reports the effective policy at startup and nonzero routing/fallback counts before normal shutdown (32-bit wrapping counters, not live memory). Restart with `--ime-heap off` to roll back. No Wine files, IME settings, RPC messages, helper processes or standalone EXE options are changed.
+
+This is **not a transparent Windows heap replacement**. Only ordinary positive-size allocations on the process heap or newly observed growable private heaps are considered. Excess private heaps beyond 128 concurrent tracked lifetimes stay native. Consumers requiring exception-raising resizes, special heap flags or unsupported metadata behavior are not qualified. Do not use this setting to qualify an unknown IME or Wine build. Installation changes the current process's heap entry points; a partial installation failure terminates the host rather than switching allocators in place.
+
 #### Direct ABI probe
 
 Run only **inside** an isolated fixture with a disposable matching prefix, a private clipboard and no external routes. The launcher itself does not isolate Wine. Supply the trusted companion via an absolute Windows path. The probe loads code before it can inspect the ABI. With the launcher pair and DLL mounted under `/app`, choose one matching fixture per fresh process:
@@ -256,6 +273,7 @@ exec /path/to/host64/ime-host \
 | Flag | Env Variable | Default | Description |
 |---|---|---|---|
 | `--bind` | `GRPC_BIND_ADDR` | `127.0.0.1:50051` | gRPC listen address |
+| `--ime-heap` | `GRPC_IME_HEAP` | `auto` | Winelib only. `off`, `auto` (currently native), or an explicit experimental cutoff in bytes: `16`, `40`, `64`, `128`, `256`. |
 | `--ime-type` | `GRPC_IME_TYPE` | `imm` | Select `imm` or `tsf` at startup on Windows targets |
 | `--tip-clsid` | `GRPC_TIP_CLSID` | unset | TSF class ID |
 | `--tip-name` | `GRPC_TIP_NAME` | unset | TSF display name substring |

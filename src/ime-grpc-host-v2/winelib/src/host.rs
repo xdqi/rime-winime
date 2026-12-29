@@ -33,6 +33,9 @@ struct Args {
     bind: Vec<Endpoint>,
     #[arg(long, env = "GRPC_IME_TYPE", value_enum, default_value = "imm")]
     ime_type: Backend,
+    /// Native by default. Explicit byte cutoffs require an experimental routing build.
+    #[arg(long, env = "GRPC_IME_HEAP", value_enum, default_value = "auto")]
+    ime_heap: crate::heap::Policy,
     #[arg(
         long,
         env = "GRPC_IME_PATH",
@@ -161,7 +164,11 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
     let Ok(bind) = signal_ready.blocking_recv() else {
         return reactor.join().map_err(|_| "RPC startup panicked")?;
     };
-    if let Err(e) = args.start(&engine) {
+    if let Err(e) = args
+        .ime_heap
+        .prepare(engine.prepare_heap)
+        .and_then(|()| args.start(&engine))
+    {
         drop(bind);
         let _ = reactor.join();
         return Err(e);
@@ -174,6 +181,16 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
     let transport = reactor.join();
     // A terminal companion must never be reentered, even to stop it.
     result.map_err(|code| format!("companion dispatch terminated: {code}"))?;
+    if let Some(stats) = engine.heap_stats {
+        let counters = unsafe { stats() };
+        if counters != 0 {
+            eprintln!(
+                "ime-heap: routed={} allocation-fallbacks={}",
+                counters >> 32,
+                counters as u32
+            );
+        }
+    }
     stop(&engine)?;
     transport.map_err(|_| "RPC reactor panicked".to_string())?
 }

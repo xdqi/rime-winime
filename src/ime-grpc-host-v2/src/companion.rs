@@ -4,6 +4,9 @@
 #[cfg(test)]
 mod companion_tests;
 
+#[cfg(feature = "heap-routing")]
+mod heap;
+
 pub mod win_backend;
 pub mod win_imm;
 pub mod win_keymap;
@@ -30,6 +33,8 @@ trait Companion: WindowsBackend + Send {
 
 enum State {
     New,
+    #[cfg(feature = "heap-routing")]
+    Prepared(u32),
     Live {
         owner: u32,
         backend: Box<dyn Companion>,
@@ -41,6 +46,8 @@ static STATE: Mutex<State> = Mutex::new(State::New);
 static TERMINATED: AtomicBool = AtomicBool::new(false);
 
 fn mark_terminal() {
+    #[cfg(feature = "heap-routing")]
+    heap::disable();
     TERMINATED.store(true, Ordering::Release);
 }
 
@@ -90,8 +97,17 @@ fn guarded(f: impl FnOnce(&mut State) -> Result<i64, i32> + std::panic::UnwindSa
 }
 
 unsafe fn start(state: &mut State, options: *const abi::Options) -> Result<i64, i32> {
-    if !matches!(state, State::New) {
-        return Err(abi::FAILED);
+    match state {
+        State::New => {}
+        #[cfg(feature = "heap-routing")]
+        State::Prepared(owner) => {
+            if *owner != unsafe { GetCurrentThreadId() } {
+                return Err(abi::BUSY);
+            }
+            // An attempted prepared start is terminal even for bad options.
+            *state = State::Stopped;
+        }
+        _ => return Err(abi::FAILED),
     }
     let o = &unsafe { abi::checked_slice(options, 1)? }[0];
     if o.flags & !(abi::VISIBLE | abi::UI_LESS | abi::WINE_COMPAT) != 0 {
@@ -251,6 +267,8 @@ fn dispatch(
             return Err(abi::INVALID);
         }
         if op == abi::STOP {
+            #[cfg(feature = "heap-routing")]
+            heap::stop();
             backend.shutdown()?;
             *state = State::Stopped;
             return Ok(1);
@@ -306,11 +324,36 @@ macro_rules! exports {
         #[no_mangle]
         pub extern $cc fn ime_abi_v1() -> u64 { abi::SIGNATURE }
 
+        #[cfg(feature = "heap-routing")]
+        #[no_mangle]
+        pub extern $cc fn ime_heap_stats_v1() -> u64 { heap::stats() }
+
+        /// # Safety
+        /// Only the Winelib owner may call this, once, before engine startup.
+        /// No other thread may enter Windows during preparation.
+        #[cfg(feature = "heap-routing")]
+        #[no_mangle]
+        pub unsafe extern $cc fn ime_prepare_heap_v1(cutoff: u32) -> i32 {
+            guarded(|state| {
+                if !matches!(state, State::New) { return Err(abi::FAILED); }
+                if !abi::valid_heap_cutoff(cutoff) { return Err(abi::INVALID); }
+                *state = State::Stopped;
+                unsafe { heap::prepare(cutoff)?; }
+                *state = State::Prepared(unsafe { GetCurrentThreadId() });
+                Ok(1)
+            }) as i32
+        }
+
         /// # Safety
         /// Options and its buffers must be readable for this call.
         #[no_mangle]
         pub unsafe extern $cc fn ime_start_v1(options: *const abi::Options) -> i32 {
-            guarded(|state| unsafe { start(state, options) }) as i32
+            guarded(|state| {
+                let result = unsafe { start(state, options) };
+                #[cfg(feature = "heap-routing")]
+                if result.is_err() && matches!(state, State::Stopped) { heap::stop(); }
+                result
+            }) as i32
         }
 
         /// # Safety
@@ -342,6 +385,10 @@ exports!("stdcall");
 #[cfg(target_arch = "x86_64")]
 exports!("win64");
 const _: abi::Abi = ime_abi_v1;
+#[cfg(feature = "heap-routing")]
+const _: abi::HeapStats = ime_heap_stats_v1;
+#[cfg(feature = "heap-routing")]
+const _: abi::PrepareHeap = ime_prepare_heap_v1;
 const _: abi::Start = ime_start_v1;
 const _: abi::Call = ime_call_v1;
 const _: abi::Key = ime_key_v1;

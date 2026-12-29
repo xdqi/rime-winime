@@ -9,6 +9,8 @@ use std::{
 };
 
 pub struct Companion {
+    pub heap_stats: Option<abi::HeapStats>,
+    pub prepare_heap: Option<abi::PrepareHeap>,
     start: abi::Start,
     call: abi::Call,
     key: Option<abi::Key>,
@@ -53,7 +55,15 @@ impl Companion {
         let key = symbol(c"ime_key_v1")
             .ok()
             .map(|p| unsafe { std::mem::transmute::<_, abi::Key>(p) });
+        let prepare_heap = symbol(c"ime_prepare_heap_v1")
+            .ok()
+            .map(|p| unsafe { std::mem::transmute::<_, abi::PrepareHeap>(p) });
+        let heap_stats = symbol(c"ime_heap_stats_v1")
+            .ok()
+            .map(|p| unsafe { std::mem::transmute::<_, abi::HeapStats>(p) });
         Ok(Self {
+            heap_stats,
+            prepare_heap,
             start,
             call,
             key,

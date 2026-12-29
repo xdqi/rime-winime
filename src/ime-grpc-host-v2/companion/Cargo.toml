@@ -9,12 +9,16 @@ publish = false
 path = "../src/companion.rs"
 crate-type = ["cdylib"]
 
+[features]
+heap-routing = ["dep:retour", "windows/Win32_System_Diagnostics_ToolHelp"]
+
 [dependencies]
 ime-companion-abi = { path = "abi" }
 tracing = "0.1"
 xkeysym = "0.2.1"
 
 [target.'cfg(windows)'.dependencies]
+retour = { version = "=0.4.0-alpha.4", default-features = false, optional = true }
 futures-channel = "0.3"
 futures-executor = "0.3"
 futures-intrusive = "0.5"

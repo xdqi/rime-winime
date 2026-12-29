@@ -1,4 +1,5 @@
 //! Default Linux Winelib entry point. Only --serve starts a Linux RPC reactor.
+mod heap;
 #[cfg(not(test))]
 mod host;
 mod proto {
