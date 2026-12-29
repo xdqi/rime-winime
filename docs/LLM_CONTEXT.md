@@ -24,6 +24,7 @@ Read [CONTRIBUTING](../CONTRIBUTING.md) before changes. This is a source map for
 - `GetCommit` drains pending output. `GetContext` is not a receipt for committed text. Selection can advance an unfinished composition. A hidden menu, an accepted key or a successful selection does not guarantee a commit. Keep repeated identical commits distinct.
 - Keep the exact opaque session ID. The EXE and Winelib reject IDs from another serving instance. The plugin can reopen on explicit `session_expired` feedback for an undispatched press, not on ambiguous failures. It does not restore the lost composition. Winelib shutdown waits for local responses and socket flushes, not idle peer PING acknowledgments.
 - Destroy sessions explicitly. Only the standalone binary parses `--session-timeout-sec` but does not implement expiry. Client finalization calls `ShutdownAll`; keep blocking calls out of DLL destruction.
+- Session destruction does not guarantee that an IME has saved its user dictionary. For dedicated Winelib systemd services, the separately installed [ExecStop helper](../src/ime-grpc-host-v2/scripts/ime-host-stop.py) signals the verified RPC owner via pidfd and waits for exit before group cleanup. `MainPID` may be `start.exe`. [Preflight](SETUP_AND_USAGE.md#systemd-service) before planned stops; do not replace the running bundle first.
 
 ## IMM
 

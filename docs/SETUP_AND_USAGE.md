@@ -591,7 +591,12 @@ After this, `SogouPY.ime` (64-bit PE32+) lives at `C:\Windows\system32\SogouPY.i
 
 ### Systemd Service
 
-Example only. Stage the matching bundle under `/opt/ime/host64`, verify network isolation, Wine and the dedicated prefix separately. This unit does **not** guarantee ordered drain: `KillMode=control-group` can terminate Wine helpers and the owner together. For a planned drain use the verified owner PID as described [above](#serve-grpc-v2-from-linux). Do not assume the wrapper PID is the owner. Stop and verify the unit is inactive before rollback; a failed manual drain can trigger `Restart=on-failure`.
+Example for a dedicated, non-delegated cgroup v2 service. Stage the matching Winelib bundle under `/opt/ime/host64`, verify network isolation, Wine and the dedicated prefix separately. Install the [stop helper](../src/ime-grpc-host-v2/scripts/ime-host-stop.py) separately from the bundle. It needs Linux pidfds, Python 3.11+ and service-user access to the unit's process list, mappings, process roots and environment. Set `WINEPREFIX` in the unit, not only in a launcher.
+
+```bash
+# From the repository root, before installing the unit:
+sudo install -D -o root -g root -m 0644 src/ime-grpc-host-v2/scripts/ime-host-stop.py /usr/local/libexec/ime-host-stop.py
+```
 
 ```ini
 # /etc/systemd/system/ime64.service
@@ -618,9 +623,10 @@ Environment="GRPC_IME_PATH=C:\\Windows\\system32\\SogouPY.ime"
 Environment="PATH=/opt/wine-staging/bin:/usr/bin:/bin"
 TimeoutStartSec=120
 ExecStart=/opt/ime/host64/ime-host
+ExecStop=/usr/bin/python3 -I /usr/local/libexec/ime-host-stop.py /opt/ime/host64
 
 KillMode=control-group
-TimeoutStopSec=10
+TimeoutStopSec=20
 SendSIGKILL=yes
 Restart=on-failure
 RestartSec=5
@@ -644,6 +650,16 @@ Key design choices:
 - **`RuntimeDirectory=ime`** — creates `/run/ime` automatically for XDG runtime.
 
 ### Service Management
+
+For an existing Winelib service, clear inherited stop commands with an empty `ExecStop=` before the new one in the drop-in. Use the actual bundle and prefix paths. Verify with `systemd-analyze verify ime64.service`, then reload the manager. Before a planned stop, check the running unit without sending a signal:
+
+```bash
+sudo -u ime env WINEPREFIX=/opt/ime/.wine64 /usr/bin/python3 -I \
+  /usr/local/libexec/ime-host-stop.py /opt/ime/host64 \
+  --check "$(systemctl show ime64.service -p ControlGroup --value)"
+```
+
+Confirm the reported PID owns the configured listeners. Do not replace the running bundle or change its paths before stopping. `MainPID` can be `start.exe`. On normal stop, the helper signals only the verified owner via pidfd and waits for exit before systemd cleans up Wine. On failure or timeout systemd may still kill the group and lose unsaved learning. Verify the journal and user files after stop; session destruction is not a save guarantee. This hook does not protect against crashes or power loss.
 
 ```bash
 sudo systemctl daemon-reload
