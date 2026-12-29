@@ -26,7 +26,7 @@ Read [CONTRIBUTING](../CONTRIBUTING.md) before changes. This is a source map for
 
 ## IMM
 
-The [QQ Pinyin x86 helper](../src/ime-grpc-host-v2/scripts/qqpinyin.sh) provisions a new [offline IMM prefix](IMM_QQPINYIN_66_SLIM.md) using the `pureIME` image. It keeps native settings outside the runtime. The host does not manage vendor processes.
+The [QQ Pinyin x86 helper](../src/ime-grpc-host-v2/scripts/qqpinyin.sh) is pinned to 6.6.6304.400. It provisions a new IMM prefix using the `pureIME` image and keeps native settings outside the runtime. The [offline guide](IMM_QQPINYIN_SLIM.md) documents a separate local copy for 6.7.6800.400. The host does not manage vendor processes.
 
 [ImmRimeAdapter](../src/ime-grpc-host-v2/src/win_imm/mod.rs) runs directly on the current-thread runtime. `channel_adapter.rs` is not on the executable path. [DLL entry points](../src/ime-grpc-host-v2/src/win_imm/imm_ops.rs) are cached once per process. [WinImmSession](../src/ime-grpc-host-v2/src/win_imm/session.rs) owns the HWND, HIMC, page state and pending text. Preserve window-filtered pumping, context activation and the existing release sequence.
 

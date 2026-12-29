@@ -28,7 +28,7 @@ For TSF, follow the engine-specific instructions for [Sogou 16.11](TSF_SOGOU_161
 
 | IME | Version | Arch | Installer |
 |---|---|---|---|
-| **QQPinyin** | 6.6.6304 | 32-bit | `QQPinyin_Setup_6.6.6304.400.exe` (NSIS, 7z-extractable) |
+| **QQPinyin** | 6.6.6304.400, 6.7.6800.400 | 32-bit | [Version-specific NSIS installers and offline packages](IMM_QQPINYIN_SLIM.md) |
 | **Sogou 10.5b** | 10.5.0.4737 | 32-bit | `sogou_pinyin_105b_xp.exe` (Inno Setup, silent install) |
 | **Sogou 16.3** | 16.3.0.3318 | 64-bit | Community "green" (portable) package from wuyou.net; deployed via `a.bat` script (no Xvfb needed). |
 
@@ -190,6 +190,8 @@ Before starting Wine, verify [IPv4 and IPv6 isolation](#network-isolation-iptabl
 
 Choose **one** example in a fresh shell, using a new, empty prefix path. Match the launcher, prefix architecture and IME. For Sogou 10.5b use a separate x86 prefix instead of the QQ Pinyin prefix.
 
+For QQ Pinyin, the command below accepts **6.6.6304.400 only**. For **6.7.6800.400**, use the [separate helper copy and matching manifests](IMM_QQPINYIN_SLIM.md#qq-pinyin-67) instead, including for settings. Use the resulting package's `prefix` directory in the wrapper below.
+
 ```bash
 # QQ Pinyin 6.6.6304.400 x86, from the repository root; the destination must not exist.
 src/ime-grpc-host-v2/scripts/qqpinyin.sh create \
@@ -205,7 +207,7 @@ wineboot -i
 
 ### 2. Install IME DLL
 
-Use an isolated installer environment for the selected IME. For Sogou 10.5b, the installer needs a display. For QQ Pinyin the [offline setup above](IMM_QQPINYIN_66_SLIM.md) already installed the x86 `pureIME` image, dictionaries and registry values. Do not overwrite it with the different top-level `QQPinyin.ime`. For Sogou 16.3 see the [installation example](#sogou-163-green-package-installation).
+Use an isolated installer environment for the selected IME. For Sogou 10.5b, the installer needs a display. Both [QQ Pinyin offline recipes](IMM_QQPINYIN_SLIM.md) already install the x86 `pureIME` image, dictionaries and registry values. Do not overwrite it with the different top-level `QQPinyin.ime`. For Sogou 16.3 see the [installation example](#sogou-163-green-package-installation).
 
 The hidden IMM host uses a message-only window. A TSF host can use a real or message-only EDIT; see [editor capture requirements](TSF_SOGOU_1611.md#multiline-input).
 
