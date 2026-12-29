@@ -5,7 +5,6 @@ mod editor;
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
-use windows::core::implement;
 use windows::core::{Interface, GUID, PCWSTR, VARIANT};
 use windows::Win32::Foundation::{BOOL, E_NOTIMPL, HWND, RECT};
 use windows::Win32::System::Com::{IDataObject, FORMATETC};
@@ -43,6 +42,12 @@ impl Default for TextStoreInner {
 }
 
 impl TextStoreInner {
+    // windows-implement 0.58 advertises IAgileObject. Keep the shared count
+    // atomic even though all state access must stay on the owning STA.
+    #[expect(
+        clippy::arc_with_non_send_sync,
+        reason = "COM controls the final Release"
+    )]
     pub(super) fn new_with_activity(activity: Arc<Activity>) -> Arc<Self> {
         Arc::new(Self::with_activity(activity))
     }
@@ -93,7 +98,6 @@ impl TextStoreInner {
     }
 }
 
-#[implement(ITextStoreACP, ITfContextOwnerCompositionSink)]
 pub struct TextStoreAcp {
     pub inner: Arc<TextStoreInner>,
 }
@@ -102,7 +106,13 @@ impl TextStoreAcp {
     pub fn with_inner(inner: Arc<TextStoreInner>) -> Self {
         Self { inner }
     }
+}
 
+com_builder!(TextStoreAcp => ComTextStore { inner: Arc<TextStoreInner> },
+    ITextStoreACP, ITfContextOwnerCompositionSink,
+);
+
+impl ComTextStore {
     fn current_attr_range(&self) -> (i32, i32) {
         let sel_start = *self.inner.sel_start.lock().unwrap();
         let sel_end = *self.inner.sel_end.lock().unwrap();
@@ -231,7 +241,7 @@ impl TextStoreAcp {
     }
 }
 
-impl ITextStoreACP_Impl for TextStoreAcp {
+impl ITextStoreACP_Impl for ComTextStore {
     fn AdviseSink(
         &self,
         riid: *const GUID,
@@ -755,7 +765,7 @@ impl ITextStoreACP_Impl for TextStoreAcp {
     }
 }
 
-impl ITfContextOwnerCompositionSink_Impl for TextStoreAcp {
+impl ITfContextOwnerCompositionSink_Impl for ComTextStore {
     fn OnStartComposition(
         &self,
         _pcomposition: Option<&ITfCompositionView>,
@@ -802,7 +812,7 @@ impl ITfContextOwnerCompositionSink_Impl for TextStoreAcp {
     }
 }
 
-impl ITextStoreACP_Impl for TextStoreAcp_Impl {
+impl ITextStoreACP_Impl for ComTextStore_Impl {
     fn AdviseSink(
         &self,
         riid: *const GUID,
@@ -1071,7 +1081,7 @@ impl ITextStoreACP_Impl for TextStoreAcp_Impl {
     }
 }
 
-impl ITfContextOwnerCompositionSink_Impl for TextStoreAcp_Impl {
+impl ITfContextOwnerCompositionSink_Impl for ComTextStore_Impl {
     fn OnStartComposition(
         &self,
         pcomposition: Option<&ITfCompositionView>,
@@ -1105,9 +1115,28 @@ mod tests {
     use windows::core::w;
 
     #[test]
+    fn public_builder_shares_one_identity_and_releases_the_store() {
+        use windows::core::IUnknown;
+
+        let text = TextStoreInner::new();
+        let store: ITextStoreACP = TextStoreAcp::with_inner(text.clone()).into();
+        let sink: ITfContextOwnerCompositionSink = store.cast().unwrap();
+        assert_eq!(
+            store.cast::<IUnknown>().unwrap(),
+            sink.cast::<IUnknown>().unwrap()
+        );
+        drop(store);
+        assert_eq!(Arc::strong_count(&text), 2);
+        drop(sink);
+        assert_eq!(Arc::strong_count(&text), 1);
+    }
+
+    #[test]
     fn empty_insert_is_not_a_rewrite_of_the_current_choice() {
         let text = TextStoreInner::new();
-        let store = TextStoreAcp::with_inner(text.clone());
+        let store = ComTextStore {
+            inner: text.clone(),
+        };
         assert!(store.OnStartComposition(None).unwrap().as_bool());
         store.SetText(0, 0, 0, &w!("にほん"), 3).unwrap();
         let before = text.activity.revision();
@@ -1120,7 +1149,9 @@ mod tests {
     #[test]
     fn committed_text_is_not_preedit_and_is_delivered_once() {
         let text = TextStoreInner::new();
-        let store = TextStoreAcp::with_inner(text.clone());
+        let store = ComTextStore {
+            inner: text.clone(),
+        };
         assert!(store.OnStartComposition(None).unwrap().as_bool());
         store.SetText(0, 0, 0, &w!("ni"), 2).unwrap();
         assert_eq!(text.take_final_text(), None);
@@ -1137,7 +1168,9 @@ mod tests {
     #[test]
     fn cancelled_composition_does_not_replay_the_original_text() {
         let text = TextStoreInner::new();
-        let store = TextStoreAcp::with_inner(text.clone());
+        let store = ComTextStore {
+            inner: text.clone(),
+        };
         assert!(store.OnStartComposition(None).unwrap().as_bool());
         store.SetText(0, 0, 0, &w!("nihao"), 5).unwrap();
         store.SetText(0, 0, 5, &PCWSTR::null(), 0).unwrap();

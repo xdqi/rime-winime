@@ -200,7 +200,7 @@ impl ImmRimeAdapter {
                 if matches!(vk, VK_NEXT | VK_PRIOR | VK_OEM_PLUS | VK_OEM_MINUS)
                     || after
                         .as_ref()
-                        .map_or(true, |m| m.candidates != before.candidates)
+                        .is_none_or(|m| m.candidates != before.candidates)
                 {
                     session.pages.navigate(&before, after.as_ref(), direction);
                 }

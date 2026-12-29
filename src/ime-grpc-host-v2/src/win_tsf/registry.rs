@@ -254,6 +254,10 @@ unsafe fn discover_tip_clsid_fallbacks() -> Vec<TipInfo> {
 }
 
 /// Enumerate all registered TSF TIPs from the registry.
+///
+/// # Safety
+/// The registry must be available through the initialized Windows runtime.
+/// Discovery reads metadata only; it does not validate or load the listed DLLs.
 pub unsafe fn discover_tips() -> Vec<TipInfo> {
     let mut tips = Vec::new();
     let ctf_key_wide: Vec<u16> = CTF_TIP_KEY
@@ -409,7 +413,7 @@ pub unsafe fn discover_tips() -> Vec<TipInfo> {
 
                 RegCloseKey(hkey_desc).ok().ok();
 
-                let dll_path = get_inproc_server32(&clsid).unwrap_or_else(|| String::new());
+                let dll_path = get_inproc_server32(&clsid).unwrap_or_default();
 
                 let mut tip = TipInfo {
                     clsid,
@@ -449,6 +453,10 @@ pub unsafe fn discover_tips() -> Vec<TipInfo> {
 
 /// Resolve a TIP from user-specified identifiers.
 /// At least one of clsid/name/dll must be provided.
+///
+/// # Safety
+/// Call on a Windows thread that can access the registry (not a native
+/// Winelib reactor thread). The caller must verify trust before activation.
 pub unsafe fn resolve_tip(
     clsid: Option<&str>,
     name: Option<&str>,
@@ -570,8 +578,7 @@ pub unsafe fn resolve_tip(
 }
 
 fn path_file_name(path: &str) -> Option<String> {
-    path.split(|c| c == '/' || c == '\\')
-        .filter(|s| !s.is_empty())
-        .last()
+    path.rsplit(['/', '\\'])
+        .find(|s| !s.is_empty())
         .map(|s| s.to_string())
 }

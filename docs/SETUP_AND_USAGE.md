@@ -672,6 +672,37 @@ GRPC_SERVER_ADDR="${test_uri:?Set the test URI}" cargo test --locked --test test
 
 Expect two punctuation regressions (conversion, repeated punctuation and editing without replay) and four shared candidate regressions on the matching fixture. `probe_punctuation_and_shift` is an ignored diagnostic, not an assertion. Run the ignored [Sogou multiline](TSF_SOGOU_1611.md#multiline-input), [WeType or Japanese conversion](TSF_WINE_COMPAT.md) test by exact name only on its designated host. Do not run all ignored tests together. Report the actual test count; zero tests is not a pass.
 
+### Isolated lifecycle regressions
+
+Run the [opt-in cases](../src/ime-grpc-host-v2/tests/lifecycle/mod.rs) one at a time. For an already isolated host, use the matching fixture only:
+
+```bash
+# Fresh QQ 6.6 x86 or Sogou 16.3 x64 IMM test host
+GRPC_SERVER_ADDR="${test_uri:?}" cargo test --frozen --test test_grpc_candidates -- \
+  --ignored --exact lifecycle::partial_selection_commits_the_whole_phrase_once
+# Fresh Sogou 16.11 x64 UI-less TSF test host
+GRPC_SERVER_ADDR="${test_uri:?}" cargo test --frozen --test test_grpc_candidates -- \
+  --ignored --exact lifecycle::repeated_edits_keep_one_live_composition
+```
+
+The IMM case finds `你好` on the actual `nihaoshijie` page, requires no commit at that selection, then selects `世界` and expects `你好世界` exactly once. The TSF case inserts and removes the next letter 100 times at each of four prefixes, sends requested Backspace releases, reads the final composition 500 times and checks one `你好` commit. This checks input correctness, **not** a bound on input-related memory.
+
+For the restart and resource test do **not** launch a host first. The [Linux runner](../src/ime-grpc-host-v2/tests/lifecycle/run.py) needs an inactive x64 Sogou 16.11 test prefix with `Z:` mapped to `/`, a trusted self-contained x64 Wine installation (local `bin`, `lib`, `share` and executable `bin/wine` and `bin/wineserver`), Python 3.9+ with pidfd support, a merged `/usr`, `ip`, `findmnt`, `localedef` with zh_CN sources, and bubblewrap with unprivileged user namespaces and `--tmp-overlay`. Run from `src/ime-grpc-host-v2` with frozen dependencies cached and the x64 build environment above:
+
+```bash
+make
+cargo test --frozen --test test_grpc_candidates --no-run
+# Use the exact Linux test executable printed by the previous command.
+python3 -I tests/lifecycle/run.py --prefix "${test_prefix:?}" --wine-root "${WINELIB_WINE_ROOT:?}" \
+  --client "${test_client:?}" --bundle "${CARGO_TARGET_DIR:-target}/host64"
+# To test the fallback, run make exe and replace --bundle and its argument with:
+# --exe "${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe"
+```
+
+The runner creates a temporary prefix overlay, private PID and network namespaces with only loopback, no user desktop and no ntsync device. It restarts its own mapped host with two open documents on the same private port. The old tokens must not read, modify, select, steal a commit from or close the replacement sessions. The new sessions must still deliver `你好` and `世界`. Only the Winelib launcher is expected to exit cleanly; explicit EXE rollback uses targeted TERM. Require `lifecycle: PASS`, not just an open port or a zero-test result.
+
+At 200, 600 and 1,000 empty opens and closes the supervisor samples the mapped owner's memfds and private dirty KiB. From the 200-open baseline, an increase of 32 memfds or 64 MiB private dirty at either later point fails this fixture. These generous thresholds target the old one-memfd and roughly 1 MiB per activation regression; they do not certify a flat long-term footprint or measure all Wine processes.
+
 ### Direct Windows IMM test
 
 Use a dedicated Wine test runner for the matching target; none is configured by the repository. Run one case per process because the DLL is cached. `IME_PATH` is required and must be a Windows path in the disposable test prefix. The example below assumes the x86 QQ Pinyin fixture and a separately configured, isolated runner.

@@ -2,11 +2,12 @@
 //! Ignored cases name their required TIP. Never use a live service.
 //! GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --test test_grpc_candidates
 mod common;
+mod lifecycle;
 
 use ime_grpc_host_v2::proto::rime_service_v2::{
     rime_service_client::RimeServiceClient, DestroySessionRequest, GetCommitRequest,
     GetContextRequest, KeyEvent, MenuProto, OpenSessionRequest, ProcessKeyRequest,
-    RimeContextProto, SelectCandidateRequest,
+    ProcessKeyResponse, RimeContextProto, SelectCandidateRequest,
 };
 use tonic::transport::Channel;
 use xkeysym::key;
@@ -19,37 +20,46 @@ impl Client {
     }
 
     async fn open(&mut self) -> String {
-        self.0
+        let id = self
+            .0
             .open_session(OpenSessionRequest::default())
             .await
             .unwrap()
             .into_inner()
-            .session_id
+            .session_id;
+        assert!(!id.is_empty());
+        id
     }
 
     async fn close(&mut self, id: &str) {
-        self.0
+        let reply = self
+            .0
             .destroy_session(DestroySessionRequest {
                 session_id: id.into(),
             })
             .await
-            .unwrap();
+            .unwrap()
+            .into_inner();
+        assert!(reply.success);
     }
 
-    async fn key(&mut self, id: &str, keycode: u32) {
+    async fn event(&mut self, id: &str, keycode: u32, modifier: u32) -> ProcessKeyResponse {
         let reply = self
             .0
             .process_key(ProcessKeyRequest {
                 session_id: id.into(),
-                key_event: Some(KeyEvent {
-                    keycode,
-                    modifier: 0,
-                }),
+                key_event: Some(KeyEvent { keycode, modifier }),
             })
             .await
             .unwrap()
             .into_inner();
-        assert!(reply.accepted, "key {keycode:#x}");
+        assert_eq!(reply.session_id, id);
+        reply
+    }
+
+    async fn key(&mut self, id: &str, keycode: u32) {
+        let reply = self.event(id, keycode, 0).await;
+        assert!(reply.accepted && !reply.session_expired, "key {keycode:#x}");
     }
 
     async fn type_word(&mut self, id: &str, word: &str) {
@@ -59,15 +69,16 @@ impl Client {
     }
 
     async fn context(&mut self, id: &str) -> RimeContextProto {
-        self.0
+        let reply = self
+            .0
             .get_context(GetContextRequest {
                 session_id: id.into(),
             })
             .await
             .unwrap()
-            .into_inner()
-            .context
-            .unwrap()
+            .into_inner();
+        assert_eq!(reply.session_id, id);
+        reply.context.unwrap()
     }
 
     async fn menu(&mut self, id: &str) -> MenuProto {
@@ -87,6 +98,7 @@ impl Client {
             .await
             .unwrap()
             .into_inner();
+        assert_eq!(reply.session_id, id);
         common::commit_text(reply).unwrap_or_default()
     }
 

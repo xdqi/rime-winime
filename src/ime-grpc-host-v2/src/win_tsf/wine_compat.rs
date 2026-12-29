@@ -178,9 +178,9 @@ impl Imports {
         let base = module.0 as usize;
         if table < base
             || end - base > info.SizeOfImage as usize
-            || table % size_of::<usize>() != 0
+            || !table.is_multiple_of(size_of::<usize>())
             || bytes == 0
-            || bytes % 8 != 0
+            || !bytes.is_multiple_of(8)
         {
             return Err("invalid TIP import directory".into());
         }

@@ -169,6 +169,12 @@ Only a matching, successful `ProcessKey` reply explicitly reporting `session_exp
 
 Use Winelib with the matching PE DLL as the default build and startup path for Windows IMEs on Linux. This choice supersedes the earlier opt-in and postponement decisions; it is not a claim that the stability gate passed. Keep transport and engine builds separate, bundle by bitness and launch from an explicit provisioned prefix. Retain the standalone EXE as deliberate TCP rollback and plain native Cargo builds for librime tests. Do not silently retry via a different host, migrate an installed service or change a live prefix. Require actual startup and input from both Linux bundles.
 
+## Windows lint and regression boundaries (2026-12-29)
+
+Keep the Windows host and PE workspace clean under strict Clippy on both GNU targets, including the host's TSF-only library. The windows-rs 0.58 implementation traits declare safe methods taking raw COM buffers. Expose the Rust builders and their interface conversions, not safe callers of those raw callbacks. Keep the public constructor signatures, COM identity, interface order, STA discipline and PE ABI. The macro advertises `IAgileObject`; retain atomic reference counts without making apartment state `Send` or `Sync`. Limit lint expectations to the two shared allocations and the existing long public constructor. Do not disable pointer checks globally.
+
+Promote only observable, fixture-specific behavior into the [live tests](../../SETUP_AND_USAGE.md#isolated-lifecycle-regressions). Restart and process measurements require a disposable supervisor that owns both host generations. Keep private heap decoding, developer paths and timing comparisons out of acceptance tests. Empty activation growth and repeated edit correctness are separate checks; neither resolves the sustained-input stability question.
+
 ## Scope and open items
 
 See the [staged plan](../plans/2026-12-28-general-ime-host.md) for checks and handoff. This records a design decision, not a deployment or validation result. Service packaging, endpoint allocation and migration of existing installations are deferred. Idle expiry, general transport recovery, per-schema client settings and RPC error semantics require separate behavior decisions. No existing prefix needs to be moved or modified to record this decision.

@@ -28,8 +28,8 @@ extern "system" {
 extern "system" {
     fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
     fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
-    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
-    fn GetVersionExW(lp_version_information: *mut OSVERSIONINFOW) -> i32;
+    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const std::ffi::c_char) -> *mut c_void;
+    fn GetVersionExW(lp_version_information: *mut OsVersionInfoW) -> i32;
 }
 
 #[repr(C)]
@@ -50,7 +50,7 @@ struct VS_FIXEDFILEINFO {
 }
 
 #[repr(C)]
-struct OSVERSIONINFOW {
+struct OsVersionInfoW {
     dw_os_version_info_size: u32,
     dw_major_version: u32,
     dw_minor_version: u32,
@@ -150,7 +150,7 @@ fn test_version_detection() {
         println!("\n--- RtlGetNtVersionNumbers ---");
         let ntdll = GetModuleHandleW(to_wide("ntdll.dll").as_ptr());
         if !ntdll.is_null() {
-            let proc = GetProcAddress(ntdll, b"RtlGetNtVersionNumbers\0".as_ptr());
+            let proc = GetProcAddress(ntdll, c"RtlGetNtVersionNumbers".as_ptr());
             if !proc.is_null() {
                 let func: extern "system" fn(*mut u32, *mut u32, *mut u32) =
                     std::mem::transmute(proc);
@@ -177,8 +177,8 @@ fn test_version_detection() {
 
         // --- Method 3: GetVersionExW (compatibility API, affected by manifest/registry) ---
         println!("\n--- GetVersionExW (compat) ---");
-        let mut osvi: OSVERSIONINFOW = std::mem::zeroed();
-        osvi.dw_os_version_info_size = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+        let mut osvi: OsVersionInfoW = std::mem::zeroed();
+        osvi.dw_os_version_info_size = std::mem::size_of::<OsVersionInfoW>() as u32;
         let ok = GetVersionExW(&mut osvi);
         if ok != 0 {
             println!(
@@ -193,12 +193,12 @@ fn test_version_detection() {
         // --- Method 4: RtlGetVersion (not affected by compat shim) ---
         println!("\n--- RtlGetVersion (unshimmed) ---");
         if !ntdll.is_null() {
-            let proc = GetProcAddress(ntdll, b"RtlGetVersion\0".as_ptr());
+            let proc = GetProcAddress(ntdll, c"RtlGetVersion".as_ptr());
             if !proc.is_null() {
-                let func: extern "system" fn(*mut OSVERSIONINFOW) -> i32 =
+                let func: extern "system" fn(*mut OsVersionInfoW) -> i32 =
                     std::mem::transmute(proc);
-                let mut osvi2: OSVERSIONINFOW = std::mem::zeroed();
-                osvi2.dw_os_version_info_size = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+                let mut osvi2: OsVersionInfoW = std::mem::zeroed();
+                osvi2.dw_os_version_info_size = std::mem::size_of::<OsVersionInfoW>() as u32;
                 func(&mut osvi2);
                 println!(
                     "  RtlGetVersion: {}.{}.{}",

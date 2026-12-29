@@ -40,6 +40,9 @@ fn describe_source_iid(iid: &GUID) -> &'static str {
     }
 }
 
+/// # Safety
+/// Call in the initialized STA that owns `inner_tm` and keep the returned
+/// interface on that STA until it is released before COM uninitialization.
 pub unsafe fn acquire_lang_bar_item_mgr(inner_tm: &ITfThreadMgr) -> Option<ITfLangBarItemMgr> {
     if let Ok(item_mgr) = inner_tm.cast::<ITfLangBarItemMgr>() {
         tsf_step("[tsf] acquired ITfLangBarItemMgr via direct QI on ITfThreadMgr");
@@ -324,6 +327,16 @@ pub struct TsfHostState {
 }
 
 impl TsfHostState {
+    // windows-implement 0.58 advertises IAgileObject. Keep the shared count
+    // atomic even though all state access must stay on the owning STA.
+    #[expect(
+        clippy::arc_with_non_send_sync,
+        reason = "COM controls the final Release"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "preserve the public TSF constructor signature"
+    )]
     pub fn new(
         inner_tm: ITfThreadMgr,
         inner_tm_ex: ITfThreadMgrEx,
@@ -774,18 +787,6 @@ impl windows::Win32::UI::TextServices::IEnumTfUIElements_Impl for UiElementEnum_
     }
 }
 
-#[implement(
-    ITfThreadMgr,
-    ITfThreadMgrEx,
-    ITfKeystrokeMgr,
-    ITfSource,
-    ITfSourceSingle,
-    ITfCompartmentMgr,
-    ITfLangBarItemMgr,
-    ITfMessagePump,
-    ITfClientId,
-    ITfUIElementMgr
-)]
 pub struct ThreadMgrProxy {
     state: Arc<TsfHostState>,
 }
@@ -796,7 +797,20 @@ impl ThreadMgrProxy {
     }
 }
 
-impl ITfThreadMgr_Impl for ThreadMgrProxy {
+com_builder!(ThreadMgrProxy => ComThreadMgr { state: Arc<TsfHostState> },
+    ITfThreadMgr,
+    ITfThreadMgrEx,
+    ITfKeystrokeMgr,
+    ITfSource,
+    ITfSourceSingle,
+    ITfCompartmentMgr,
+    ITfLangBarItemMgr,
+    ITfMessagePump,
+    ITfClientId,
+    ITfUIElementMgr,
+);
+
+impl ITfThreadMgr_Impl for ComThreadMgr {
     fn Activate(&self) -> windows::core::Result<u32> {
         let client_id = unsafe { self.state.inner_tm.Activate()? };
         self.state.activations.lock().unwrap().push(0);
@@ -950,7 +964,7 @@ impl ITfThreadMgr_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfThreadMgrEx_Impl for ThreadMgrProxy {
+impl ITfThreadMgrEx_Impl for ComThreadMgr {
     fn ActivateEx(&self, ptid: *mut u32, dwflags: u32) -> windows::core::Result<()> {
         tsf_step(format!(
             "[tsf] ITfThreadMgrEx::ActivateEx enter ptid={:p} flags=0x{:X}",
@@ -991,7 +1005,7 @@ impl ITfThreadMgrEx_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfKeystrokeMgr_Impl for ThreadMgrProxy {
+impl ITfKeystrokeMgr_Impl for ComThreadMgr {
     fn AdviseKeyEventSink(
         &self,
         tid: u32,
@@ -1218,7 +1232,7 @@ impl ITfKeystrokeMgr_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfSource_Impl for ThreadMgrProxy {
+impl ITfSource_Impl for ComThreadMgr {
     fn AdviseSink(
         &self,
         riid: *const GUID,
@@ -1304,7 +1318,7 @@ impl ITfSource_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfSourceSingle_Impl for ThreadMgrProxy {
+impl ITfSourceSingle_Impl for ComThreadMgr {
     fn AdviseSingleSink(
         &self,
         tid: u32,
@@ -1352,7 +1366,7 @@ impl ITfSourceSingle_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfCompartmentMgr_Impl for ThreadMgrProxy {
+impl ITfCompartmentMgr_Impl for ComThreadMgr {
     fn GetCompartment(&self, rguid: *const GUID) -> windows::core::Result<ITfCompartment> {
         unsafe { self.state.inner_compartment_mgr.GetCompartment(rguid) }
     }
@@ -1370,7 +1384,7 @@ impl ITfCompartmentMgr_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfLangBarItemMgr_Impl for ThreadMgrProxy {
+impl ITfLangBarItemMgr_Impl for ComThreadMgr {
     fn EnumItems(&self) -> windows::core::Result<IEnumTfLangBarItems> {
         tsf_step(format!(
             "[tsf] ITfLangBarItemMgr::EnumItems backend={}",
@@ -1660,7 +1674,7 @@ impl ITfLangBarItemMgr_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfMessagePump_Impl for ThreadMgrProxy {
+impl ITfMessagePump_Impl for ComThreadMgr {
     fn PeekMessageA(
         &self,
         pmsg: *mut windows::Win32::UI::WindowsAndMessaging::MSG,
@@ -1742,7 +1756,7 @@ impl ITfMessagePump_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfClientId_Impl for ThreadMgrProxy {
+impl ITfClientId_Impl for ComThreadMgr {
     fn GetClientId(&self, rclsid: *const GUID) -> windows::core::Result<u32> {
         let result = (*self.state.client_id.lock().unwrap()).ok_or_else(|| E_NOTIMPL.into());
         tsf_step(format!(
@@ -1754,7 +1768,7 @@ impl ITfClientId_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfUIElementMgr_Impl for ThreadMgrProxy {
+impl ITfUIElementMgr_Impl for ComThreadMgr {
     fn BeginUIElement(
         &self,
         pelement: Option<&ITfUIElement>,
@@ -1789,7 +1803,7 @@ impl ITfUIElementMgr_Impl for ThreadMgrProxy {
     }
 }
 
-impl ITfThreadMgr_Impl for ThreadMgrProxy_Impl {
+impl ITfThreadMgr_Impl for ComThreadMgr_Impl {
     fn Activate(&self) -> windows::core::Result<u32> {
         ITfThreadMgr_Impl::Activate(&self.this)
     }
@@ -1832,7 +1846,7 @@ impl ITfThreadMgr_Impl for ThreadMgrProxy_Impl {
     }
 }
 
-impl ITfThreadMgrEx_Impl for ThreadMgrProxy_Impl {
+impl ITfThreadMgrEx_Impl for ComThreadMgr_Impl {
     fn ActivateEx(&self, ptid: *mut u32, dwflags: u32) -> windows::core::Result<()> {
         ITfThreadMgrEx_Impl::ActivateEx(&self.this, ptid, dwflags)
     }
@@ -1841,7 +1855,7 @@ impl ITfThreadMgrEx_Impl for ThreadMgrProxy_Impl {
     }
 }
 
-impl ITfKeystrokeMgr_Impl for ThreadMgrProxy_Impl {
+impl ITfKeystrokeMgr_Impl for ComThreadMgr_Impl {
     fn AdviseKeyEventSink(
         &self,
         tid: u32,
@@ -1919,7 +1933,7 @@ impl ITfKeystrokeMgr_Impl for ThreadMgrProxy_Impl {
     }
 }
 
-impl ITfSource_Impl for ThreadMgrProxy_Impl {
+impl ITfSource_Impl for ComThreadMgr_Impl {
     fn AdviseSink(
         &self,
         riid: *const GUID,
@@ -1932,7 +1946,7 @@ impl ITfSource_Impl for ThreadMgrProxy_Impl {
     }
 }
 
-impl ITfSourceSingle_Impl for ThreadMgrProxy_Impl {
+impl ITfSourceSingle_Impl for ComThreadMgr_Impl {
     fn AdviseSingleSink(
         &self,
         tid: u32,
@@ -1946,7 +1960,7 @@ impl ITfSourceSingle_Impl for ThreadMgrProxy_Impl {
     }
 }
 
-impl ITfCompartmentMgr_Impl for ThreadMgrProxy_Impl {
+impl ITfCompartmentMgr_Impl for ComThreadMgr_Impl {
     fn GetCompartment(&self, rguid: *const GUID) -> windows::core::Result<ITfCompartment> {
         ITfCompartmentMgr_Impl::GetCompartment(&self.this, rguid)
     }
@@ -1958,7 +1972,7 @@ impl ITfCompartmentMgr_Impl for ThreadMgrProxy_Impl {
     }
 }
 
-impl ITfLangBarItemMgr_Impl for ThreadMgrProxy_Impl {
+impl ITfLangBarItemMgr_Impl for ComThreadMgr_Impl {
     fn EnumItems(&self) -> windows::core::Result<IEnumTfLangBarItems> {
         ITfLangBarItemMgr_Impl::EnumItems(&self.this)
     }
@@ -2035,7 +2049,7 @@ impl ITfLangBarItemMgr_Impl for ThreadMgrProxy_Impl {
     }
 }
 
-impl ITfMessagePump_Impl for ThreadMgrProxy_Impl {
+impl ITfMessagePump_Impl for ComThreadMgr_Impl {
     fn PeekMessageA(
         &self,
         pmsg: *mut windows::Win32::UI::WindowsAndMessaging::MSG,
@@ -2110,13 +2124,13 @@ impl ITfMessagePump_Impl for ThreadMgrProxy_Impl {
     }
 }
 
-impl ITfClientId_Impl for ThreadMgrProxy_Impl {
+impl ITfClientId_Impl for ComThreadMgr_Impl {
     fn GetClientId(&self, rclsid: *const GUID) -> windows::core::Result<u32> {
         ITfClientId_Impl::GetClientId(&self.this, rclsid)
     }
 }
 
-impl ITfUIElementMgr_Impl for ThreadMgrProxy_Impl {
+impl ITfUIElementMgr_Impl for ComThreadMgr_Impl {
     fn BeginUIElement(
         &self,
         pelement: Option<&ITfUIElement>,

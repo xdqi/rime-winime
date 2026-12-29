@@ -113,7 +113,7 @@ impl ImmRimeAdapter {
                 "activate_ime_context: default_ime_wnd=0x{:X}",
                 def_ime_wnd.0 as usize
             );
-            if def_ime_wnd.0 != std::ptr::null_mut() && def_ime_wnd != session.target_hwnd {
+            if !def_ime_wnd.0.is_null() && def_ime_wnd != session.target_hwnd {
                 let _ = SendMessageW(
                     def_ime_wnd,
                     windows::Win32::UI::WindowsAndMessaging::WM_IME_SETCONTEXT,

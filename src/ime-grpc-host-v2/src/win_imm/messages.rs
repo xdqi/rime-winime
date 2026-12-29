@@ -100,9 +100,7 @@ pub(super) fn pump_window_messages(session: &mut WinImmSession) -> PumpResult {
                 msg.lParam.0 as usize,
             );
 
-            if msg.message == WM_IME_COMPOSITION
-                && (msg.lParam.0 as u32 & GCS_RESULTSTR.0 as u32) != 0
-            {
+            if msg.message == WM_IME_COMPOSITION && (msg.lParam.0 as u32 & GCS_RESULTSTR.0) != 0 {
                 out.saw_result_message = true;
                 if let Some(rstr) = imm_ops::get_result_string(session.himc) {
                     out.result_text.push_str(&rstr);
@@ -161,7 +159,7 @@ pub(super) fn dispatch_ime_transmsgs(
 
     let mut out = PumpResult::default();
 
-    let mut trans_buf = vec![0u64; (total_bytes + 7) / 8];
+    let mut trans_buf = vec![0u64; total_bytes.div_ceil(8)];
     let list_ptr = trans_buf.as_mut_ptr() as *mut TRANSMSGLIST;
     unsafe {
         (*list_ptr).uMsgCount = MAX_TRANS_MSGS as u32;
@@ -191,8 +189,7 @@ pub(super) fn dispatch_ime_transmsgs(
             msg.wParam.0 as u32,
             msg.lParam.0 as u32
         );
-        if msg.message == WM_IME_COMPOSITION && (msg.lParam.0 as u32 & GCS_RESULTSTR.0 as u32) != 0
-        {
+        if msg.message == WM_IME_COMPOSITION && (msg.lParam.0 as u32 & GCS_RESULTSTR.0) != 0 {
             out.saw_result_message = true;
             if out.result_text.is_empty() {
                 if let Some(rstr) = imm_ops::get_result_string(session.himc) {

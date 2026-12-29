@@ -14,6 +14,10 @@ use crate::win_model::{Candidate, Menu};
 
 /// Each worker owns exactly one document. Some TIPs do not implement
 /// GetDocumentMgr. Accept a unique unbound list, never a foreign document.
+///
+/// # Safety
+/// Use live interfaces on their owning COM apartment with the thread
+/// manager active for the duration of the call.
 pub unsafe fn find_candidate_list_ui_element(
     thread_mgr: &ITfThreadMgr,
     doc_mgr: Option<&ITfDocumentMgr>,
@@ -190,6 +194,11 @@ pub(crate) unsafe fn native_menu(
     Some(snapshot(thread_mgr, doc)?.menu)
 }
 
+/// Read the highlighted candidate on the current page.
+///
+/// # Safety
+/// Use live interfaces on their owning COM apartment with the thread
+/// manager active for the duration of the call.
 pub unsafe fn highlighted_candidate_text(
     thread_mgr: &ITfThreadMgr,
     doc: Option<&ITfDocumentMgr>,
@@ -198,6 +207,11 @@ pub unsafe fn highlighted_candidate_text(
     Some(page.menu.candidates[page.selection?].text.clone())
 }
 
+/// Read a candidate by page-relative index.
+///
+/// # Safety
+/// Use live interfaces on their owning COM apartment with the thread
+/// manager active for the duration of the call.
 pub unsafe fn candidate_text_at_index(
     thread_mgr: &ITfThreadMgr,
     doc: Option<&ITfDocumentMgr>,
@@ -213,6 +227,11 @@ pub unsafe fn candidate_text_at_index(
     )
 }
 
+/// Select and finalize a candidate by page-relative index.
+///
+/// # Safety
+/// Use live interfaces on their owning COM apartment with the thread
+/// manager active for the duration of the call.
 pub unsafe fn select_candidate_by_index(
     thread_mgr: &ITfThreadMgr,
     doc: Option<&ITfDocumentMgr>,

@@ -27,3 +27,10 @@ host:
 # Explicit TCP-only rollback. Never switch engines after a startup failure.
 exe:
 	cargo build --release --frozen --target $(PE) --bin ime-grpc-host-v2
+
+# Check both roots of the shared Windows modules without running Wine.
+.PHONY: lint-windows
+lint-windows:
+	cargo clippy --frozen --target $(PE) --all-targets -- -D warnings
+	cargo clippy --frozen --target $(PE) --no-default-features --lib -- -D warnings
+	cargo clippy --frozen --target $(PE) --manifest-path companion/Cargo.toml --workspace --all-targets -- -D warnings

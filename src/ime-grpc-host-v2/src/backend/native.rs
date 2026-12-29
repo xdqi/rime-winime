@@ -19,6 +19,12 @@ pub struct NativeRimeBackend {
 unsafe impl Send for NativeRimeBackend {}
 unsafe impl Sync for NativeRimeBackend {}
 
+impl Default for NativeRimeBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NativeRimeBackend {
     pub fn new() -> Self {
         unsafe {
@@ -79,7 +85,7 @@ impl RimeBackend for NativeRimeBackend {
             if session_id != 0 {
                 let schema_id = CString::new("luna_pinyin").unwrap();
                 ((*self.api).select_schema)(session_id, schema_id.as_ptr());
-                return Some(session_id as usize);
+                return Some(session_id);
             }
             None
         }

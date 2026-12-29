@@ -175,6 +175,11 @@ unsafe fn activate_with_order(
 }
 
 /// Load and activate a TIP: prefer `CoCreateInstance` (standard COM), then COM-less `DllGetClassObject`.
+///
+/// # Safety
+/// Use a trusted, same-bitness TIP and an active thread manager with its
+/// assigned client ID. Keep the manager alive and release the TIP on the
+/// owning COM apartment before deactivating the manager.
 pub unsafe fn load_and_activate_tip(
     tip_info: &TipInfo,
     thread_mgr: &ITfThreadMgr,
