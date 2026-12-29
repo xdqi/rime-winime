@@ -23,7 +23,7 @@ Match the host binary to the IME bitness. Versions and validation scope differ b
 
 | IME | Version | Host | Setup |
 |---|---|---|---|
-| QQ Pinyin | 6.6.6304 | x86 IMM | [IMM setup](docs/SETUP_AND_USAGE.md#wine-environment-setup) |
+| QQ Pinyin | 6.6.6304.400 | x86 IMM | [Offline runtime and native settings](docs/IMM_QQPINYIN_66_SLIM.md) |
 | Sogou Pinyin 10.5b | 10.5.0.4737 | x86 IMM | [IMM setup](docs/SETUP_AND_USAGE.md#wine-environment-setup) |
 | Sogou Pinyin 16.3 | 16.3.0.3318 | x64 IMM | [Deployment example](docs/SETUP_AND_USAGE.md#sogou-163-green-package-installation) |
 | Sogou Pinyin 16.11 | 16.11.0.6387 | x64 TSF | [TSF host](docs/TSF_SOGOU_1611.md), [offline runtime](docs/TSF_SOGOU_1611_SLIM.md) |

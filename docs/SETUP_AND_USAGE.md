@@ -191,9 +191,10 @@ Before starting Wine, verify [IPv4 and IPv6 isolation](#network-isolation-iptabl
 Choose **one** example in a fresh shell, using a new, empty prefix path. Match the launcher, prefix architecture and IME. For Sogou 10.5b use a separate x86 prefix instead of the QQ Pinyin prefix.
 
 ```bash
-# QQ Pinyin x86
-export WINEPREFIX="$HOME/.wine-qqpinyin" WINEARCH=win32
-wineboot -i
+# QQ Pinyin 6.6.6304.400 x86, from the repository root; the destination must not exist.
+src/ime-grpc-host-v2/scripts/qqpinyin.sh create \
+  "${QQ_INSTALLER:?}" "$HOME/qqpinyin-6.6.6304.400"
+export WINEPREFIX="$HOME/qqpinyin-6.6.6304.400/prefix" WINEARCH=win32
 ```
 
 ```bash
@@ -204,7 +205,7 @@ wineboot -i
 
 ### 2. Install IME DLL
 
-Use an isolated installer environment for the selected IME. For Sogou 10.5b, the installer needs a display. For QQ Pinyin, extract the NSIS package into a new empty directory and place the matching `QQPinyin.ime` in the x86 prefix's `drive_c/windows/system32`. For Sogou 16.3 see the [installation example](#sogou-163-green-package-installation).
+Use an isolated installer environment for the selected IME. For Sogou 10.5b, the installer needs a display. For QQ Pinyin the [offline setup above](IMM_QQPINYIN_66_SLIM.md) already installed the x86 `pureIME` image, dictionaries and registry values. Do not overwrite it with the different top-level `QQPinyin.ime`. For Sogou 16.3 see the [installation example](#sogou-163-green-package-installation).
 
 The hidden IMM host uses a message-only window. A TSF host can use a real or message-only EDIT; see [editor capture requirements](TSF_SOGOU_1611.md#multiline-input).
 
@@ -221,7 +222,7 @@ Create `run_host.sh`:
 
 ```bash
 #!/bin/bash
-export WINEPREFIX="$HOME/.wine-qqpinyin"
+export WINEPREFIX="$HOME/qqpinyin-6.6.6304.400/prefix"
 export WINEARCH=win32
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
