@@ -47,7 +47,7 @@ From `src/ime-grpc-host-v2`, with Rust 1.94 or newer, use a clean checkout of [w
 
 ```bash
 # WINELIB_RS is the absolute path to a trusted upstream checkout.
-test "$(git -C "${WINELIB_RS:?}" rev-parse HEAD)" = c10b8a0def43b37b4b39f8d10065b54a597eb66c || exit 1
+test "$(git -C "${WINELIB_RS:?}" rev-parse HEAD)" = 5790081c89503dedc03b9022b545cc9ac744899a || exit 1
 cargo build --locked --manifest-path "$WINELIB_RS/Cargo.toml" -p cargo-winelib --target-dir "$WINELIB_RS/target"
 export PATH="$WINELIB_RS/target/debug:$PATH"
 export WINELIB_WINE_ROOT=/opt/wine-staging

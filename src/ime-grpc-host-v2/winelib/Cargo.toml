@@ -18,11 +18,11 @@ tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "t
 tonic = { version = "0.12", features = ["transport"] }
 uuid = { version = "1", features = ["v4"] }
 ime-companion-abi = { path = "../companion/abi" }
-winelib = { git = "https://github.com/xdqi/winelib-rs", rev = "c10b8a0def43b37b4b39f8d10065b54a597eb66c" }
+winelib = { git = "https://github.com/xdqi/winelib-rs", rev = "5790081c89503dedc03b9022b545cc9ac744899a" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "test-util"] }
 
 [build-dependencies]
 tonic-build = "0.12"
-winelib-bindgen = { git = "https://github.com/xdqi/winelib-rs", rev = "c10b8a0def43b37b4b39f8d10065b54a597eb66c" }
+winelib-bindgen = { git = "https://github.com/xdqi/winelib-rs", rev = "5790081c89503dedc03b9022b545cc9ac744899a" }

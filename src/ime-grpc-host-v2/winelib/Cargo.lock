@@ -1418,20 +1418,29 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winelib"
 version = "0.1.0"
-source = "git+https://github.com/xdqi/winelib-rs?rev=c10b8a0def43b37b4b39f8d10065b54a597eb66c#c10b8a0def43b37b4b39f8d10065b54a597eb66c"
+source = "git+https://github.com/xdqi/winelib-rs?rev=5790081c89503dedc03b9022b545cc9ac744899a#5790081c89503dedc03b9022b545cc9ac744899a"
 dependencies = [
- "quote",
- "syn",
+ "winelib-macros",
 ]
 
 [[package]]
 name = "winelib-bindgen"
 version = "0.1.0"
-source = "git+https://github.com/xdqi/winelib-rs?rev=c10b8a0def43b37b4b39f8d10065b54a597eb66c#c10b8a0def43b37b4b39f8d10065b54a597eb66c"
+source = "git+https://github.com/xdqi/winelib-rs?rev=5790081c89503dedc03b9022b545cc9ac744899a#5790081c89503dedc03b9022b545cc9ac744899a"
 dependencies = [
  "prettyplease",
  "syn",
  "windows-bindgen",
+ "windows-metadata",
+]
+
+[[package]]
+name = "winelib-macros"
+version = "0.1.0"
+source = "git+https://github.com/xdqi/winelib-rs?rev=5790081c89503dedc03b9022b545cc9ac744899a#5790081c89503dedc03b9022b545cc9ac744899a"
+dependencies = [
+ "quote",
+ "syn",
 ]
 
 [[package]]
