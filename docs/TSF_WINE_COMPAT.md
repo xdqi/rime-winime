@@ -6,16 +6,16 @@
 
 ## 启动与验证
 
-在 `src/ime-grpc-host-v2` 构建 `cargo build --locked --target x86_64-pc-windows-gnu --bin ime-grpc-host-v2`，将产物挂载到沙箱的 `/app`。以下命令分别在已安装对应输入法的独立前缀中执行，不能在同一网络命名空间同时占用默认端口。按实际安装版本调整路径。
+Prepare the [Linux host](SETUP_AND_USAGE.md#1-build-the-linux-host) in `src/ime-grpc-host-v2` and mount the full `target/host64` bundle at `/app` in the isolated namespace. Use one provisioned prefix and endpoint per engine. Earlier EXE results do not imply Winelib coverage for all versions.
 
 ```sh
 # 微信输入法，中文环境。使用 x64 TIP，不是 ARM64 的 wetype_tip.dll。
-wine /app/ime-grpc-host-v2.exe --ime-type tsf --tsf-ui-less --tsf-wine-compat \
+/app/ime-host --ime-type tsf --tsf-ui-less --tsf-wine-compat \
   --tip-clsid '{86598FB9-66A2-463E-B9C2-AEB906D477AD}' \
   --tip-dll 'C:\Program Files\Tencent\WeType\3.0.5.10\wetype_tip_x64.dll'
 
 # Google 日文输入法，日文环境。
-wine /app/ime-grpc-host-v2.exe --ime-type tsf --tsf-ui-less --tsf-wine-compat \
+/app/ime-host --ime-type tsf --tsf-ui-less --tsf-wine-compat \
   --tip-clsid '{D5A86FD5-5308-47EA-AD16-9C4EB160EC3C}' \
   --tip-dll 'C:\Program Files (x86)\Google\Google Japanese Input\GoogleIMEJaTIP64.dll'
 ```

@@ -165,6 +165,10 @@ Only a matching, successful `ProcessKey` reply explicitly reporting `session_exp
 - Within one instance, retain the applicable [candidate and interleaved-session regressions](../../../src/ime-grpc-host-v2/tests/test_grpc_candidates.rs). Separate host session ownership from engine capability: WeType 3.0.5.10 is currently a single-active-composition case, not evidence of parallel composition support. Where editor capture applies, preserve multiline text, focus ownership and cancellation behavior. Report host-level and Rime end-to-end results separately.
 - Build the production plugin from just the plugin and v2 contract, including symlinked and copied plugin layouts. Compare RPC order, late selection replies and session teardown against the pre-move production plugin. Test transport and shutdown on the actual target separately.
 
+## Linux default (2026-12-29)
+
+Use Winelib with the matching PE DLL as the default build and startup path for Windows IMEs on Linux. This choice supersedes the earlier opt-in and postponement decisions; it is not a claim that the stability gate passed. Keep transport and engine builds separate, bundle by bitness and launch from an explicit provisioned prefix. Retain the standalone EXE as deliberate TCP rollback and plain native Cargo builds for librime tests. Do not silently retry via a different host, migrate an installed service or change a live prefix. Require actual startup and input from both Linux bundles.
+
 ## Scope and open items
 
 See the [staged plan](../plans/2026-12-28-general-ime-host.md) for checks and handoff. This records a design decision, not a deployment or validation result. Service packaging, endpoint allocation and migration of existing installations are deferred. Idle expiry, general transport recovery, per-schema client settings and RPC error semantics require separate behavior decisions. No existing prefix needs to be moved or modified to record this decision.

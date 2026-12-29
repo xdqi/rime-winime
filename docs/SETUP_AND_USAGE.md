@@ -39,37 +39,9 @@ For 64-bit IMEs: place in Wine's `C:\Windows\system32\` inside a 64-bit prefix.
 
 ## Building
 
-### 1. Build ime-grpc-host-v2 (Rust, cross-compiled for Wine)
+### 1. Build the Linux host
 
-```bash
-# Install Rust Windows targets
-rustup target add i686-pc-windows-gnu      # 32-bit (QQPinyin, Sogou 10.5b)
-rustup target add x86_64-pc-windows-gnu    # 64-bit (Sogou 16.3)
-
-# Ensure MinGW cross-linkers are available
-# Debian/Ubuntu:
-sudo apt install gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
-
-# Build 32-bit Windows binary (for QQPinyin / Sogou 10.5b)
-cd src/ime-grpc-host-v2
-cargo build --release --target i686-pc-windows-gnu
-# Output: target/i686-pc-windows-gnu/release/ime-grpc-host-v2.exe
-
-# Build 64-bit Windows binary (IMM or TSF)
-cargo build --release --target x86_64-pc-windows-gnu
-# Output: target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe
-```
-
-**Linux-native build** (for testing with `NativeRimeBackend`):
-
-```bash
-cargo build --release
-# Output: target/release/ime-grpc-host-v2
-```
-
-### Optional: build the Windows companion and Winelib host
-
-Use `--probe` for the direct ABI fixture or `--serve` for the opt-in Linux gRPC v2 host. Both builds need `protoc` on the Linux build machine to generate the server. The default EXE and Linux native backend above are unchanged. The [companion](../src/ime-grpc-host-v2/companion/Cargo.toml) and [Linux caller](../src/ime-grpc-host-v2/winelib/Cargo.toml) have separate Cargo lockfiles. Use a matching Windows GNU and Linux GNU architecture and a single Wine installation with development tools and Unix import archives. A WoW64-only build does not supply an i386 Unix runtime.
+The default is **Winelib + a same-bitness Windows companion**. Use GNU Make, `protoc`, the MinGW-w64 linker for your IME and both matching Rust targets (`x86_64-unknown-linux-gnu` + `x86_64-pc-windows-gnu`, or `i686-unknown-linux-gnu` + `i686-pc-windows-gnu`). The [companion](../src/ime-grpc-host-v2/companion/Cargo.toml) and [Linux caller](../src/ime-grpc-host-v2/winelib/Cargo.toml) have separate Cargo lockfiles. Use a matching Windows GNU and Linux GNU architecture and a single Wine installation with development tools and Unix import archives. A WoW64-only build does not supply an i386 Unix runtime.
 
 From `src/ime-grpc-host-v2`, with Rust 1.94 or newer, use a clean checkout of [winelib-rs](https://github.com/xdqi/winelib-rs) at the revision pinned by `winelib/Cargo.toml`. Build the matching CLI rather than mixing generator versions. Example for x64:
 
@@ -79,12 +51,18 @@ test "$(git -C "${WINELIB_RS:?}" rev-parse HEAD)" = c10b8a0def43b37b4b39f8d10065
 cargo build --locked --manifest-path "$WINELIB_RS/Cargo.toml" -p cargo-winelib --target-dir "$WINELIB_RS/target"
 export PATH="$WINELIB_RS/target/debug:$PATH"
 export WINELIB_WINE_ROOT=/opt/wine-staging
-cargo build --locked --release --manifest-path companion/Cargo.toml --target x86_64-pc-windows-gnu
+export PATH="$WINELIB_WINE_ROOT/bin:$PATH"
+cargo fetch --locked --manifest-path companion/Cargo.toml
 cargo fetch --locked --manifest-path winelib/Cargo.toml
-cargo winelib build --frozen --release --manifest-path winelib/Cargo.toml --target x86_64
+make                   # target/host64/
+# make BITS=32         # target/host32/; also requires Linux multilib
 ```
 
-For 32-bit, use `i686-pc-windows-gnu` and `--target i386` respectively. The Linux compiler also needs its `i686-unknown-linux-gnu` standard library and multilib toolchain. With default target directories, the DLL is `companion/target/<windows-target>/release/ime_companion.dll`. The launcher and its `.exe.so` are together under `winelib/target/winelib/release/ime_winelib/app/` (32-bit: `winelib/target/winelib/i386/release/ime_winelib/app/`). Keep both files together.
+The [Makefile](../src/ime-grpc-host-v2/Makefile) uses frozen release builds and honors `CARGO_TARGET_DIR`. Copy the whole `host64` or `host32` directory as a unit, not just `ime-host`. Build outside the live service directory. The [launcher](../src/ime-grpc-host-v2/scripts/ime-host) requires an absolute `WINEPREFIX` pointing to a provisioned dedicated prefix with Wine `Z:` mapped to `/`. It selects its adjacent DLL, not a working-directory file. For custom mappings use `ime_winelib.exe --serve` with the explicit absolute Windows path. Run the matching Wine on `PATH` or set `WINELOADER` to an absolute executable path. No automatic fallback after failure.
+
+For manual TCP rollback, stop the host, wait for its listener and private prefix to be released, and explicitly reopen clients. `cargo fetch --locked` then `make exe` builds `target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe`; use `make exe BITS=32` for `i686-pc-windows-gnu`. Run it via `wine` with the same IME options. Plain `cargo build --release` on Linux still builds the native librime test backend, not a Windows IME host. No installer, service or prefix is migrated automatically.
+
+#### Direct ABI probe
 
 Run only **inside** an isolated fixture with a disposable matching prefix, a private clipboard and no external routes. The launcher itself does not isolate Wine. Supply the trusted companion via an absolute Windows path. The probe loads code before it can inspect the ABI. With the launcher pair and DLL mounted under `/app`, choose one matching fixture per fresh process:
 
@@ -102,17 +80,17 @@ For offline tests use `cargo test --locked --manifest-path companion/abi/Cargo.t
 - `--ignored --exact win_tsf::worker::disconnected_sta_is_terminal`
 - `--ignored --exact win_tsf::worker::idle_panic_blocks_waiting_job`
 
-#### Serve gRPC v2 from Linux (opt-in)
+#### Serve gRPC v2 from Linux
 
 Use the same isolation as the probe. Start **one** of the following in a fresh matching prefix with private loopback and no other listener at this address:
 
 ```bash
 # x86 IMM
-/app/ime_winelib.exe --serve 'Z:\app\ime_companion.dll' --bind 127.0.0.1:50051 \
+/app/ime-host --bind 127.0.0.1:50051 \
   --ime-type imm --ime-path 'C:\windows\system32\QQPinyin.ime'
 
 # x64 TSF
-/app/ime_winelib.exe --serve 'Z:\app\ime_companion.dll' --bind 127.0.0.1:50051 \
+/app/ime-host --bind 127.0.0.1:50051 \
   --ime-type tsf --tip-clsid '{E7EA138E-69F8-11D7-A6EA-00065B844310}' \
   --tip-dll 'C:\windows\system32\SogouTSF.ime' --tsf-ui-less
 ```
@@ -125,11 +103,11 @@ The service returns `RESOURCE_EXHAUSTED` rather than waiting for space when 16 j
 
 #### Direct VSOCK listener
 
-The resident **Winelib** host can accept gRPC v2 directly on Linux `AF_VSOCK/SOCK_STREAM`. The default Windows EXE and native librime test backend do not gain this transport. Neither a TCP backend nor a forwarding process is required. Keep the same isolation and matching-bitness rules above. Use only with trusted host/guest peers: this is plaintext, CID ANY is not authentication, and IP firewall rules alone do not restrict VSOCK.
+The resident **Winelib** host can accept gRPC v2 directly on Linux `AF_VSOCK/SOCK_STREAM`. The fallback Windows EXE and native librime test backend do not gain this transport. Neither a TCP backend nor a forwarding process is required. Keep the same isolation and matching-bitness rules above. Use only with trusted host/guest peers: this is plaintext, CID ANY is not authentication, and IP firewall rules alone do not restrict VSOCK.
 
 ```bash
 # Example inside a prepared Linux guest: VSOCK only, no TCP listener.
-/app/ime_winelib.exe --serve 'Z:\app\ime_companion.dll' --bind vsock::50056 \
+/app/ime-host --bind vsock::50056 \
   --ime-type imm --ime-path 'C:\windows\system32\SogouPY.ime'
 ```
 
@@ -248,7 +226,7 @@ export WINEARCH=win32
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
 
-wine /path/to/ime-grpc-host-v2.exe \
+exec /path/to/host32/ime-host \
   --bind 127.0.0.1:50051 \
   --ime-path "C:\\windows\\system32\\QQPinyin.ime"
 ```
@@ -261,7 +239,7 @@ export WINEPREFIX="$HOME/.wine-sogou-163"
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
 
-wine /path/to/ime-grpc-host-v2.exe \
+exec /path/to/host64/ime-host \
   --bind 127.0.0.1:50056 \
   --ime-path "C:\\windows\\system32\\SogouPY.ime"
 ```
@@ -283,7 +261,7 @@ wine /path/to/ime-grpc-host-v2.exe \
 | `--tsf-wine-compat` | `GRPC_TSF_WINE_COMPAT` | `false` | Opt in to the documented x64 Wine compatibility path for WeType or Google Japanese Input |
 | `--ime-path` | `GRPC_IME_PATH` | `C:\Windows\system32\SogouPY.ime` | Path to `.ime` DLL (Wine path) |
 | `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Show the host window on a private desktop. [Headless x64 Wine TSF](TSF_SOGOU_1611.md#multiline-input) can receive pastes without this flag. |
-| `--session-timeout-sec` | `GRPC_SESSION_TIMEOUT_SEC` | `600` | Parsed but unused. Explicitly destroy sessions; TSF permits 32 open sessions. |
+| `--session-timeout-sec` | `GRPC_SESSION_TIMEOUT_SEC` | `600` | EXE only, parsed but unused. Explicitly destroy sessions; TSF permits 32 open sessions. |
 
 ### rime-remote Schema
 
@@ -592,7 +570,7 @@ After this, `SogouPY.ime` (64-bit PE32+) lives at `C:\Windows\system32\SogouPY.i
 
 ### Systemd Service
 
-The host runs as a systemd service with strong sandboxing:
+Example only. Stage the matching bundle under `/opt/ime/host64`, verify network isolation, Wine and the dedicated prefix separately. This unit does **not** guarantee ordered drain: `KillMode=control-group` can terminate Wine helpers and the owner together. For a planned drain use the verified owner PID as described [above](#serve-grpc-v2-from-linux). Do not assume the wrapper PID is the owner. Stop and verify the unit is inactive before rollback; a failed manual drain can trigger `Restart=on-failure`.
 
 ```ini
 # /etc/systemd/system/ime64.service
@@ -608,6 +586,7 @@ Group=ime
 # Wine environment
 Environment="WINEPREFIX=/opt/ime/.wine64"
 Environment="WINEDEBUG=-all"
+Environment="WINELOADER=/opt/wine-staging/bin/wine"
 Environment="DISPLAY="
 Environment="XDG_RUNTIME_DIR=/run/ime"
 Environment="XDG_CACHE_HOME=/run/ime/.cache"
@@ -615,16 +594,9 @@ Environment="XDG_CACHE_HOME=/run/ime/.cache"
 # Application config
 Environment="GRPC_BIND_ADDR=127.0.0.1:50056"
 Environment="GRPC_IME_PATH=C:\\Windows\\system32\\SogouPY.ime"
-Environment="RUST_LOG=trace"
-
+Environment="PATH=/opt/wine-staging/bin:/usr/bin:/bin"
 TimeoutStartSec=120
-ExecStartPre=/usr/bin/wineboot -u
-ExecStart=/usr/bin/wine /opt/ime/ime-grpc-host-v2-64.exe
-
-# Graceful Wine shutdown sequence
-ExecStop=-/usr/bin/wineboot -e
-ExecStop=-/usr/bin/wineserver -w
-ExecStop=-/usr/bin/wineserver -k
+ExecStart=/opt/ime/host64/ime-host
 
 KillMode=control-group
 TimeoutStopSec=10
@@ -647,8 +619,6 @@ WantedBy=multi-user.target
 
 Key design choices:
 - **`DISPLAY=""`** — explicitly unset. The host uses `HWND_MESSAGE` windows; no display server needed at runtime.
-- **`ExecStartPre=wineboot -u`** — initializes/updates Wine prefix on every start (handles Wine version upgrades).
-- **Three-stage stop** — `wineboot -e` (graceful WM_CLOSE) → `wineserver -w` (wait for registry flush) → `wineserver -k` (force kill as insurance).
 - **`ProtectSystem=strict`** — the entire filesystem is read-only except `ReadWritePaths`.
 - **`RuntimeDirectory=ime`** — creates `/run/ime` automatically for XDG runtime.
 
@@ -661,7 +631,7 @@ sudo systemctl start ime64.service
 
 # Check status
 sudo systemctl status ime64.service
-sudo journalctl -u ime64.service -f   # Follow logs (RUST_LOG=trace)
+sudo journalctl -u ime64.service -f   # Follow service output
 ```
 
 ---
@@ -670,13 +640,7 @@ sudo journalctl -u ime64.service -f   # Follow logs (RUST_LOG=trace)
 
 ### ime-grpc-host-v2
 
-Uses `tracing` with `RUST_LOG` env:
-
-```bash
-RUST_LOG=debug wine ime-grpc-host-v2.exe --bind 127.0.0.1:50051 --ime-path ...
-```
-
-Log levels: `error`, `warn`, `info`, `debug`, `trace`
+Winelib prints its listener PID and startup errors to stderr. The standalone EXE and native test binary initialize `tracing` with `RUST_LOG` (`error`, `warn`, `info`, `debug`, `trace`). Do not assume this variable controls the Winelib service or all TSF diagnostics. Keep logs private; they may include key and composition data.
 
 ### rime-remote
 

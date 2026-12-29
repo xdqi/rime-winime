@@ -9,7 +9,7 @@ See [docs/SETUP_AND_USAGE.md](docs/SETUP_AND_USAGE.md) for prerequisites and bui
 - `src/rime-remote/` — Production C++ librime plugin, including its gRPC client in `src/client/`.
 - `src/ime-grpc-host-v2/` — Rust gRPC server. Modify this for host-side changes.
 - `src/grpc-contract-v2/` — Protobuf definitions. Changes here require rebuilding both sides.
-- `src/ime-grpc-host-v2/winelib/` — Opt-in Linux RPC host, including direct TCP and VSOCK listeners.
+- `src/ime-grpc-host-v2/winelib/` — Default Linux RPC host, including direct TCP and VSOCK listeners.
 - `src/reverse/` — Reverse engineering notes and proof-of-concept scripts.
 - `docs/` — Technical documentation (see README for index).
 
@@ -32,6 +32,8 @@ cargo test --locked --no-run
 cargo test-win32 --locked --no-run
 cargo test-win64 --locked --no-run
 ```
+
+For the Linux bundle, follow the [Winelib build](docs/SETUP_AND_USAGE.md#1-build-the-linux-host) and run `make` and `make BITS=32` for the relevant targets. Explicit EXE builds remain available with `make exe` and `make exe BITS=32`.
 
 Native linking requires librime. With dependencies cached, `--frozen` also prevents Cargo downloads. A build is not an IME regression run. For real tests use the [isolated test instructions](docs/SETUP_AND_USAGE.md#running-tests). Do not run a blanket test command against a production prefix or listener.
 

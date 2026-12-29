@@ -1,6 +1,6 @@
 # System architecture
 
-`rime-winime` connects a native Rime frontend to a Windows input method. The [Rime plugin](../src/rime-remote/) owns the frontend integration. A separate [Rust host](../src/ime-grpc-host-v2/src/main.rs) runs the IME under Wine. They communicate using the six unary RPCs in [rime.service.v2](../src/grpc-contract-v2/proto/rime_service.proto).
+`rime-winime` connects a native Rime frontend to a Windows input method. The [Rime plugin](../src/rime-remote/) owns the frontend integration. A separate [Rust host](../src/ime-grpc-host-v2/winelib/src/host.rs) runs the IME under Wine. They communicate using the six unary RPCs in [rime.service.v2](../src/grpc-contract-v2/proto/rime_service.proto).
 
 ## Deployment and backend selection
 
@@ -8,12 +8,12 @@ Run **one configured IME per host process**, with a dedicated writable Wine pref
 
 | Build and option | Backend | State per session |
 |---|---|---|
-| Windows binary, `--ime-type imm` (default) | [ImmRimeAdapter](../src/ime-grpc-host-v2/src/win_imm/mod.rs) | Window, input context (HIMC), page tracking and pending text |
-| Windows binary, `--ime-type tsf` | [TsfRimeAdapter](../src/ime-grpc-host-v2/src/win_tsf/worker.rs) | A single-threaded COM apartment (STA), text input processor (TIP), document, text store, EDIT, candidates and pending text |
-| Opt-in Winelib `--serve` | Linux v2 service and matching Windows companion | Same IMM or TSF owners as the EXE; no additional session registry. |
-| Non-Windows build of the default binary | [NativeRimeBackend](../src/ime-grpc-host-v2/src/backend/native.rs) | A native librime session; attempts to select `luna_pinyin`. Candidate selection RPC returns false. This does not exercise Windows IMEs. |
+| Windows engine, `--ime-type imm` (default) | [ImmRimeAdapter](../src/ime-grpc-host-v2/src/win_imm/mod.rs) | Window, input context (HIMC), page tracking and pending text |
+| Windows engine, `--ime-type tsf` | [TsfRimeAdapter](../src/ime-grpc-host-v2/src/win_tsf/worker.rs) | A single-threaded COM apartment (STA), text input processor (TIP), document, text store, EDIT, candidates and pending text |
+| Default Linux Winelib `--serve` | Linux v2 service and matching Windows companion | Same IMM or TSF owners as the EXE; no additional session registry. |
+| Standalone native Linux test binary | [NativeRimeBackend](../src/ime-grpc-host-v2/src/backend/native.rs) | A native librime session; attempts to select `luna_pinyin`. Candidate selection RPC returns false. This does not exercise Windows IMEs. |
 
-The host binary must match the bitness of the loaded IME, not the frontend. The default listener is `127.0.0.1:50051`. The C++ client uses insecure gRPC over TCP unless built with the optional Weasel Hyper-V transport and given a `hvsock:` address. The optional Winelib host [accepts VSOCK directly](../src/ime-grpc-host-v2/winelib/src/transport.rs): the same tonic service handles each HTTP/2 stream without a proxy or intermediate TCP connection. Multiple explicit listeners share one queue and the same IME sessions. A VSOCK CID is not peer authentication.
+The host binary must match the bitness of the loaded IME, not the frontend. The default listener is `127.0.0.1:50051`. The C++ client uses insecure gRPC over TCP unless built with the optional Weasel Hyper-V transport and given a `hvsock:` address. The Winelib host [accepts VSOCK directly](../src/ime-grpc-host-v2/winelib/src/transport.rs): the same tonic service handles each HTTP/2 stream without a proxy or intermediate TCP connection. Multiple explicit listeners share one queue and the same IME sessions. A VSOCK CID is not peer authentication.
 
 The host does not provision or enforce isolation. Separate prefixes do not guarantee private displays, clipboards or network policies. Restrict access to each listener and apply [outbound isolation](SETUP_AND_USAGE.md#network-isolation-iptables) before installation. For editor capture, also isolate the desktop and clipboard.
 
@@ -23,7 +23,7 @@ The host does not provision or enforce isolation. Separate prefixes do not guara
 
 RPCs are synchronous. The first client for an address sets the deadline for each call (200 ms fallback; the example schema specifies 1000 ms). The V-mode regex is also on that client: another schema using the same address can replace it. The rendered composition and menu are per engine.
 
-The processor disconnects notifiers, unregisters the state and destroys its session on teardown. Module finalization calls `ShutdownAll` while gRPC is still available. The client destructor avoids RPCs during DLL unload. The host parses `--session-timeout-sec` but does not expire idle sessions. A lost client can leave resources allocated. Treat IDs as opaque and local to the issuing host's lifetime. Both services use the same [wire ID codec](../src/ime-grpc-host-v2/src/session_id.rs), with a fresh namespace per service. A TCP channel-state poll after 250 ms idle (1 ms budget, capped at the RPC deadline) lets synchronous gRPC++ notice an idle disconnect. Only [explicit expiry](GRPC_PROTOCOL.md#processkey) proves no dispatch and allows the plugin to reopen without a schema switch. This does not restore a lost composition or recover ambiguous RPCs.
+The processor disconnects notifiers, unregisters the state and destroys its session on teardown. Module finalization calls `ShutdownAll` while gRPC is still available. The client destructor avoids RPCs during DLL unload. The fallback EXE parses `--session-timeout-sec` but does not expire idle sessions. A lost client can leave resources allocated. Treat IDs as opaque and local to the issuing host's lifetime. Both services use the same [wire ID codec](../src/ime-grpc-host-v2/src/session_id.rs), with a fresh namespace per service. A TCP channel-state poll after 250 ms idle (1 ms budget, capped at the RPC deadline) lets synchronous gRPC++ notice an idle disconnect. Only [explicit expiry](GRPC_PROTOCOL.md#processkey) proves no dispatch and allows the plugin to reopen without a schema switch. This does not restore a lost composition or recover ambiguous RPCs.
 
 ## Input and output
 
@@ -34,13 +34,13 @@ The processor disconnects notifiers, unregisters the state and destroys its sess
 
 ## Thread model and native behavior
 
-[The server](../src/ime-grpc-host-v2/src/server.rs) runs on Tokio's current-thread runtime. Each RPC holds the backend mutex while awaiting one [RimeBackend](../src/ime-grpc-host-v2/src/backend/mod.rs) method. This does not lock a whole sequence of RPCs or stop native work when an RPC is cancelled.
+[The fallback EXE server](../src/ime-grpc-host-v2/src/server.rs) runs on Tokio's current-thread runtime. Each RPC holds the backend mutex while awaiting one [RimeBackend](../src/ime-grpc-host-v2/src/backend/mod.rs) method. This does not lock a whole sequence of RPCs or stop native work when an RPC is cancelled.
 
 The [Windows RPC adapter](../src/ime-grpc-host-v2/src/backend/windows.rs) translates between generated v2 messages and [owned Windows values](../src/ime-grpc-host-v2/src/win_model.rs). [WindowsBackend](../src/ime-grpc-host-v2/src/win_backend.rs) provides six blocking operations for an owner thread. IMM executes directly. For TSF the executable awaits the STA replies instead of blocking the reactor; a synchronous caller waits for those same jobs without a Tokio runtime. Neither path creates a second session table.
 
-### Optional Winelib host and in-process probe
+### Default Linux Winelib host and in-process probe
 
-The [PE crate root](../src/ime-grpc-host-v2/src/companion.rs) builds the same IMM and TSF modules without the EXE's RPC dependencies. The [Winelib entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs) loads the matching DLL and checks the [v1 ABI](../src/ime-grpc-host-v2/companion/abi/src/lib.rs) before engine startup. `--probe` runs a fixture without a listener. `--serve` starts the following opt-in path without changing the default EXE or native Rime backend:
+The [PE crate root](../src/ime-grpc-host-v2/src/companion.rs) builds the same IMM and TSF modules without the EXE's RPC dependencies. The [Winelib entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs) loads the matching DLL and checks the [v1 ABI](../src/ime-grpc-host-v2/companion/abi/src/lib.rs) before engine startup. `--probe` runs a fixture without a listener. `--serve` starts the default Linux host path:
 
 ```text
 v2 clients → Linux pthread: tonic + current-thread Tokio, validation and v2 conversion

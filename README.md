@@ -13,7 +13,7 @@ Run one configured IME per host process. Use a dedicated Wine prefix and endpoin
 | Component | Role |
 |---|---|
 | [rime-remote](src/rime-remote/) | Production C++ librime plugin and [gRPC client](src/rime-remote/src/client/grpc_client.cc). |
-| [ime-grpc-host-v2](src/ime-grpc-host-v2/) | Rust host: IMM or TSF on Windows targets; native librime on Linux targets. The separate [opt-in Winelib build](docs/SETUP_AND_USAGE.md#optional-build-the-windows-companion-and-winelib-host) serves v2 on Linux with a matching Windows DLL. |
+| [ime-grpc-host-v2](src/ime-grpc-host-v2/) | Default Linux host: [Winelib and a matching Windows companion](docs/SETUP_AND_USAGE.md#1-build-the-linux-host). The Windows EXE is an explicit fallback; native librime is a test backend. |
 | [grpc-contract-v2](src/grpc-contract-v2/proto/rime_service.proto) | The six RPCs and shared messages for `rime.service.v2`. |
 | [Winelib listeners](docs/SETUP_AND_USAGE.md#direct-vsock-listener) | Direct Linux VSOCK, TCP or both on one IME instance. No guest relay. |
 
@@ -34,21 +34,19 @@ Match the host binary to the IME bitness. Versions and validation scope differ b
 
 ### Prerequisites
 
-- Recent stable Rust with `i686-pc-windows-gnu` and/or `x86_64-pc-windows-gnu` targets
+- Rust 1.94+, GNU Make and the [pinned cargo-winelib CLI](docs/SETUP_AND_USAGE.md#1-build-the-linux-host) with `i686-pc-windows-gnu` and/or `x86_64-pc-windows-gnu` targets
 - CMake ≥ 3.16, C++17 compiler
 - gRPC C++ and Protobuf
 - librime (≥ 1.9)
-- Wine, MinGW-w64 and a matching Windows IME (see the engine-specific guides above)
+- Wine with matching Unix development tools, MinGW-w64 and a matching Windows IME (see the engine-specific guides above)
 
 ### Build
 
 ```bash
-# Rust host (32-bit, for QQPinyin / Sogou 10.5b)
+# After preparing the pinned CLI and Cargo caches in the setup guide:
 cd src/ime-grpc-host-v2
-cargo build --release --target i686-pc-windows-gnu
-
-# Rust host (64-bit, for Sogou 16.3)
-cargo build --release --target x86_64-pc-windows-gnu
+make                 # x64: target/host64/ (Sogou 16.3 or 16.11)
+# make BITS=32       # x86: target/host32/ (QQ Pinyin or Sogou 10.5b)
 
 # Rime plugin
 cd ../rime-remote
@@ -63,12 +61,14 @@ This example uses an already provisioned Sogou 16.3 IMM prefix. Run from `src/im
 ```bash
 # Terminal 1: Start the IME host under Wine
 WINEPREFIX="${WINEPREFIX:?Set the dedicated Sogou 16.3 prefix}" WINEDEBUG=-all \
-  wine target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe \
+  target/host64/ime-host \
   --bind 127.0.0.1:50051 --ime-path "C:\\windows\\system32\\SogouPY.ime"
 
 # Terminal 2: Deploy Rime schema and restart your frontend
 rime_deployer --build
 ```
+
+Keep the entire host directory together. Winelib is the project default; existing services are not migrated automatically. Sustained Sogou TSF input still shows [memory growth under Wine](docs/superpowers/plans/2026-12-28-general-ime-host.md#sogou-tsf-heap-investigation-2026-12-29).
 
 Type `nihao` in any editor — you should see Chinese candidates from Sogou.
 

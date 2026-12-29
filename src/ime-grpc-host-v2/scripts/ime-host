@@ -1,0 +1,22 @@
+#!/bin/sh
+# Launch only a complete, trusted bundle inside an already isolated Wine environment.
+set -eu
+fail() { echo "ime-host: $*" >&2; exit 1; }
+case ${WINEPREFIX:-} in
+    /*) ;;
+    *) fail 'set WINEPREFIX to an absolute, dedicated prefix' ;;
+esac
+[ -f "$WINEPREFIX/system.reg" ] || fail 'prefix not provisioned'
+[ "$(realpath -e "$WINEPREFIX/dosdevices/z:")" = / ] || fail 'expected Wine Z: to map to /; use --serve directly for custom mappings'
+if [ "${WINELOADER+x}" ]; then
+    case $WINELOADER in
+        /*) [ -f "$WINELOADER" ] && [ -x "$WINELOADER" ] || fail 'WINELOADER is not executable' ;;
+        *) fail 'WINELOADER must be an absolute path' ;;
+    esac
+fi
+launcher=$(realpath -e "$0") || fail 'cannot locate launcher'
+bin=$(dirname "$launcher")
+for file in ime_winelib.exe ime_winelib.exe.so ime_companion.dll; do
+    [ -f "$bin/$file" ] || fail "missing $file"
+done
+exec "$bin/ime_winelib.exe" --serve "Z:$(printf '%s' "$bin/ime_companion.dll" | tr / '\\')" "$@"

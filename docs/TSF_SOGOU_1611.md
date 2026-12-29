@@ -8,22 +8,22 @@ For a dedicated x64 Wine service, see the [offline runtime, optional settings an
 
 1. 在隔离网络、独立显示器（例如 Xvfb）和新建的 64 位 Wine 前缀中使用官方安装包。测试环境使用中文 locale，仅允许 loopback，未复用旧版搜狗的数据。测试安装包 SHA-256 为 `dd07708de02883dc155cccb7bc61f44bd9bdad635bc7ae87930b7f804891d743`。不分发输入法二进制。
 2. 原版 Wine 的 `RegisterProfile` 尚未实现，安装程序可能报错后回滚 TSF 注册。确认 `C:\windows\system32\SogouTSF.ime` 为 x64、版本正确，配套程序和词库均已安装。版本目录里的 32 位 `SogouTSF.dll` 是语言栏组件，不能替代 TIP。
-3. 在 `src/ime-grpc-host-v2` 构建 Windows 服务端和 Linux 探针。服务端二进制的 Cargo 配置要求保留默认 feature，运行时选择 TSF。
+3. Prepare the [Linux host](SETUP_AND_USAGE.md#1-build-the-linux-host) in `src/ime-grpc-host-v2` and mount the full `target/host64` bundle at `/app` in the isolated namespace. Use one provisioned prefix and endpoint per engine. Earlier EXE results do not imply Winelib coverage for all versions.
 
 ```sh
-cargo build --locked --target x86_64-pc-windows-gnu --bin ime-grpc-host-v2
+make
 cargo build --locked --example tsf_probe
 ```
 
 在上述隔离环境中执行。示例中的 `/app` 表示只读挂载编译产物的目录。明确指定 DLL 路径和 CLSID，未注册时通过 `DllGetClassObject` 激活。`--tsf-ui-less` 使应用接管候选 UI，宿主窗口默认隐藏。
 
 ```sh
-wine /app/ime-grpc-host-v2.exe --ime-type tsf \
+/app/ime-host --ime-type tsf \
   --tip-clsid '{E7EA138E-69F8-11D7-A6EA-00065B844310}' \
   --tip-dll 'C:\windows\system32\SogouTSF.ime' --tsf-ui-less
 ```
 
-Run the probe from another terminal in the same isolated network namespace. It connects to `127.0.0.1:50051`. With the [service account firewall rules](SETUP_AND_USAGE.md#network-isolation-iptables), use a different user for the probe and gRPC tests: the service user cannot initiate IPv4 loopback connections. `<` means Backspace and `!` means Escape.
+Mount the separately built `target/debug/examples/tsf_probe` as `/app/tsf_probe`. Run the probe from another terminal in the same isolated network namespace. It connects to `127.0.0.1:50051`. With the [service account firewall rules](SETUP_AND_USAGE.md#network-isolation-iptables), use a different user for the probe and gRPC tests: the service user cannot initiate IPv4 loopback connections. `<` means Backspace and `!` means Escape.
 
 ```sh
 /app/tsf_probe --strict 'nihao ' nihao2 'ni<!' 'nihao shijie '
