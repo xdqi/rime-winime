@@ -56,19 +56,7 @@ struct Record {
 }
 
 // Do not panic inside this foreign callback. Assert on the recorded values instead.
-macro_rules! define_recorder {
-    ($cc:literal) => {
-        unsafe extern $cc fn record(cookie: *mut c_void, snapshot: *const abi::Snapshot) -> i32 {
-            unsafe { record_result(cookie, snapshot) }
-        }
-    };
-}
-#[cfg(target_arch = "x86")]
-define_recorder!("stdcall");
-#[cfg(target_arch = "x86_64")]
-define_recorder!("win64");
-
-unsafe fn record_result(cookie: *mut c_void, snapshot: *const abi::Snapshot) -> i32 {
+unsafe extern "system" fn record(cookie: *mut c_void, snapshot: *const abi::Snapshot) -> i32 {
     let result = unsafe { &mut *cookie.cast::<Record>() };
     result.calls += 1;
     result.reentry = scalar(abi::STOP, 0);

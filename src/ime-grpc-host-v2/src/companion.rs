@@ -319,76 +319,95 @@ fn dispatch(
     }
 }
 
-macro_rules! exports {
-    ($cc:literal) => {
-        #[no_mangle]
-        pub extern $cc fn ime_abi_v1() -> u64 { abi::SIGNATURE }
-
-        #[cfg(feature = "heap-routing")]
-        #[no_mangle]
-        pub extern $cc fn ime_heap_stats_v1() -> u64 { heap::stats() }
-
-        /// # Safety
-        /// Only the Winelib owner may call this, once, before engine startup.
-        /// No other thread may enter Windows during preparation.
-        #[cfg(feature = "heap-routing")]
-        #[no_mangle]
-        pub unsafe extern $cc fn ime_prepare_heap_v1(cutoff: u32) -> i32 {
-            guarded(|state| {
-                if !matches!(state, State::New) { return Err(abi::FAILED); }
-                if !abi::valid_heap_cutoff(cutoff) { return Err(abi::INVALID); }
-                *state = State::Stopped;
-                unsafe { heap::prepare(cutoff)?; }
-                *state = State::Prepared(unsafe { GetCurrentThreadId() });
-                Ok(1)
-            }) as i32
-        }
-
-        /// # Safety
-        /// Options and its buffers must be readable for this call.
-        #[no_mangle]
-        pub unsafe extern $cc fn ime_start_v1(options: *const abi::Options) -> i32 {
-            guarded(|state| {
-                let result = unsafe { start(state, options) };
-                #[cfg(feature = "heap-routing")]
-                if result.is_err() && matches!(state, State::Stopped) { heap::stop(); }
-                result
-            }) as i32
-        }
-
-        /// # Safety
-        /// The observer and cookie must be paired and live until return. Do not
-        /// unwind, retain borrowed pointers or mutate the supplied snapshot.
-        #[no_mangle]
-        pub unsafe extern $cc fn ime_call_v1(
-            op: u32,
-            id: u64,
-            arg: u32,
-            mask: u32,
-            observe: Option<abi::Observe>,
-            cookie: *mut c_void,
-        ) -> i64 {
-            let status = guarded(|state| dispatch(state, op, id, arg, mask, observe, cookie));
-            // Legacy callers only understand a boolean key result. Do not
-            // collapse a matching numeric Open ID or any negative status.
-            if op == abi::KEY && status == abi::ACCEPTED_WITH_RELEASE { 1 } else { status }
-        }
-
-        #[no_mangle]
-        pub extern $cc fn ime_key_v1(id: u64, keycode: u32, mask: u32) -> i64 {
-            guarded(|state| dispatch(state, abi::KEY, id, keycode, mask, None, std::ptr::null_mut()))
-        }
-    };
+#[no_mangle]
+pub extern "system" fn ime_abi_v1() -> u64 {
+    abi::SIGNATURE
 }
-#[cfg(target_arch = "x86")]
-exports!("stdcall");
-#[cfg(target_arch = "x86_64")]
-exports!("win64");
-const _: abi::Abi = ime_abi_v1;
+
 #[cfg(feature = "heap-routing")]
-const _: abi::HeapStats = ime_heap_stats_v1;
+#[no_mangle]
+pub extern "system" fn ime_heap_stats_v1() -> u64 {
+    heap::stats()
+}
+
+/// # Safety
+/// Only the Winelib owner may call this, once, before engine startup.
+/// No other thread may enter Windows during preparation.
 #[cfg(feature = "heap-routing")]
-const _: abi::PrepareHeap = ime_prepare_heap_v1;
-const _: abi::Start = ime_start_v1;
-const _: abi::Call = ime_call_v1;
-const _: abi::Key = ime_key_v1;
+#[no_mangle]
+pub unsafe extern "system" fn ime_prepare_heap_v1(cutoff: u32) -> i32 {
+    guarded(|state| {
+        if !matches!(state, State::New) {
+            return Err(abi::FAILED);
+        }
+        if !abi::valid_heap_cutoff(cutoff) {
+            return Err(abi::INVALID);
+        }
+        *state = State::Stopped;
+        unsafe {
+            heap::prepare(cutoff)?;
+        }
+        *state = State::Prepared(unsafe { GetCurrentThreadId() });
+        Ok(1)
+    }) as i32
+}
+
+/// # Safety
+/// Options and its buffers must be readable for this call.
+#[no_mangle]
+pub unsafe extern "system" fn ime_start_v1(options: *const abi::Options) -> i32 {
+    guarded(|state| {
+        let result = unsafe { start(state, options) };
+        #[cfg(feature = "heap-routing")]
+        if result.is_err() && matches!(state, State::Stopped) {
+            heap::stop();
+        }
+        result
+    }) as i32
+}
+
+/// # Safety
+/// The observer and cookie must be paired and live until return. Do not
+/// unwind, retain borrowed pointers or mutate the supplied snapshot.
+#[no_mangle]
+pub unsafe extern "system" fn ime_call_v1(
+    op: u32,
+    id: u64,
+    arg: u32,
+    mask: u32,
+    observe: Option<abi::Observe>,
+    cookie: *mut c_void,
+) -> i64 {
+    let status = guarded(|state| dispatch(state, op, id, arg, mask, observe, cookie));
+    // Legacy callers only understand a boolean key result. Do not
+    // collapse a matching numeric Open ID or any negative status.
+    if op == abi::KEY && status == abi::ACCEPTED_WITH_RELEASE {
+        1
+    } else {
+        status
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn ime_key_v1(id: u64, keycode: u32, mask: u32) -> i64 {
+    guarded(|state| {
+        dispatch(
+            state,
+            abi::KEY,
+            id,
+            keycode,
+            mask,
+            None,
+            std::ptr::null_mut(),
+        )
+    })
+}
+
+const _: abi::exports::ime_abi_v1 = ime_abi_v1;
+#[cfg(feature = "heap-routing")]
+const _: abi::exports::ime_heap_stats_v1 = ime_heap_stats_v1;
+#[cfg(feature = "heap-routing")]
+const _: abi::exports::ime_prepare_heap_v1 = ime_prepare_heap_v1;
+const _: abi::exports::ime_start_v1 = ime_start_v1;
+const _: abi::exports::ime_call_v1 = ime_call_v1;
+const _: abi::exports::ime_key_v1 = ime_key_v1;

@@ -1,11 +1,10 @@
 //! Wine entry-thread startup, synchronous dispatch and final teardown.
-use crate::loader::Companion;
+use crate::abi;
+use crate::loader::{Companion, Startup};
 use crate::queue::{self, Command, Outcome, Queue, Reply};
-use crate::receive::{self, Receiver};
 use crate::transport::Endpoint;
 use clap::{Parser, ValueEnum};
-use ime_companion_abi as abi;
-use std::{ptr, thread};
+use std::thread;
 use tokio::sync::oneshot;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -57,32 +56,19 @@ struct Args {
 }
 
 impl Args {
-    // All text is borrowed from self until ime_start_v1 has copied it.
     fn start(&self, engine: &Companion) -> Result<(), String> {
-        let text = |s: &Option<String>| s.as_deref().map(abi::Text::borrowed).unwrap_or_default();
-        let mut options = abi::Options::default();
-        match self.ime_type {
-            Backend::Imm => {
-                options.backend = abi::IMM;
-                options.ime_path = abi::Text::borrowed(&self.ime_path);
-            }
-            Backend::Tsf => {
-                options.backend = abi::TSF;
-                options.tip_clsid = text(&self.tip_clsid);
-                options.tip_name = text(&self.tip_name);
-                options.tip_dll = text(&self.tip_dll);
-                if self.tsf_ui_less {
-                    options.flags |= abi::UI_LESS;
-                }
-                if self.tsf_wine_compat {
-                    options.flags |= abi::WINE_COMPAT;
-                }
-            }
-        }
-        if self.show_window {
-            options.flags |= abi::VISIBLE;
-        }
-        match unsafe { engine.start(&options) } {
+        let startup = match self.ime_type {
+            Backend::Imm => Startup::Imm(&self.ime_path),
+            Backend::Tsf => Startup::Tsf {
+                clsid: self.tip_clsid.as_deref(),
+                name: self.tip_name.as_deref(),
+                dll: self.tip_dll.as_deref(),
+                ui_less: self.tsf_ui_less,
+                wine_compat: self.tsf_wine_compat,
+            },
+        };
+        // The dedicated prefix and IME configuration are trusted deployment inputs.
+        match unsafe { engine.start(startup, self.show_window) } {
             1 => Ok(()),
             status => Err(format!("companion startup failed: {status}")),
         }
@@ -101,21 +87,9 @@ fn execute(engine: &Companion, command: Command, accept: &dyn Fn() -> bool) -> O
             } else {
                 abi::COMMIT
             };
-            let mut slot = Receiver {
-                op,
-                accept,
-                value: None,
-            };
-            let result = unsafe {
-                engine.read(
-                    op,
-                    id as u64,
-                    receive::observe,
-                    ptr::from_mut(&mut slot).cast(),
-                )
-            };
+            let (result, value) = engine.read(op, id as u64, accept);
             if result == 1 {
-                return slot.value.map(Reply::Snapshot).ok_or(abi::TERMINAL);
+                return value.map(Reply::Snapshot).ok_or(abi::TERMINAL);
             }
             result
         }
@@ -166,7 +140,7 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
     };
     if let Err(e) = args
         .ime_heap
-        .prepare(engine.prepare_heap)
+        .prepare(|cutoff| unsafe { engine.prepare_heap(cutoff) })
         .and_then(|()| args.start(&engine))
     {
         drop(bind);
@@ -181,8 +155,7 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
     let transport = reactor.join();
     // A terminal companion must never be reentered, even to stop it.
     result.map_err(|code| format!("companion dispatch terminated: {code}"))?;
-    if let Some(stats) = engine.heap_stats {
-        let counters = unsafe { stats() };
+    if let Some(counters) = engine.heap_stats() {
         if counters != 0 {
             eprintln!(
                 "ime-heap: routed={} allocation-fallbacks={}",

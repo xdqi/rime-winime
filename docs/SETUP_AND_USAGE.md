@@ -47,7 +47,7 @@ From `src/ime-grpc-host-v2`, with Rust 1.94 or newer, use a clean checkout of [w
 
 ```bash
 # WINELIB_RS is the absolute path to a trusted upstream checkout.
-test "$(git -C "${WINELIB_RS:?}" rev-parse HEAD)" = 5790081c89503dedc03b9022b545cc9ac744899a || exit 1
+test "$(git -C "${WINELIB_RS:?}" rev-parse HEAD)" = 9d73a7b46f4ff8fd0e76326a48c62b112380cda1 || exit 1
 cargo build --locked --manifest-path "$WINELIB_RS/Cargo.toml" -p cargo-winelib --target-dir "$WINELIB_RS/target"
 export PATH="$WINELIB_RS/target/debug:$PATH"
 export WINELIB_WINE_ROOT=/opt/wine-staging
@@ -92,7 +92,7 @@ Run only **inside** an isolated fixture with a disposable matching prefix, a pri
 
 Check both exit status and `probe: PASS`. The TSF fixture checks the loaded `SogouTSF.ime` path before sending keys: a registered COM server can take precedence over the fallback path. Use the full path as loaded, not an alias. This tests the direct ABI, not network delivery. Record private wineserver exit separately.
 
-For offline tests use `cargo test --locked --manifest-path companion/abi/Cargo.toml` and `cargo test --locked --manifest-path winelib/Cargo.toml`. Cross-build the Windows unit tests with `cargo test-win64 --locked --manifest-path companion/Cargo.toml --no-run` (or `test-win32`). Run the resulting test executable only with an isolated runner. Run each of these filters in a **separate process**: each intentionally disables further dispatch.
+For offline tests use `cargo test --locked --manifest-path companion/abi/Cargo.toml` and `cargo test --locked --manifest-path winelib/Cargo.toml`. Also run the Winelib tests with `--target i686-unknown-linux-gnu` on a multilib machine: the generated record initializers must compile with the i386 alignment markers. Cross-build the Windows unit tests with `cargo test-win64 --locked --manifest-path companion/Cargo.toml --no-run` (or `test-win32`). Run the resulting test executable only with an isolated runner. Run each of these filters in a **separate process**: each intentionally disables further dispatch.
 
 - `--ignored --exact win_tsf::worker::disconnected_sta_is_terminal`
 - `--ignored --exact win_tsf::worker::idle_panic_blocks_waiting_job`

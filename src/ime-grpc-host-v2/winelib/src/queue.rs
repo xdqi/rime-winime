@@ -1,6 +1,6 @@
 //! Bounded FIFO between the Linux reactor and the Wine entry thread.
+use crate::abi;
 use crate::{receive::Owned, win_model::KeyEvent};
-use ime_companion_abi as abi;
 use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::oneshot;
 

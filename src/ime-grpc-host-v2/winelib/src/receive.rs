@@ -1,6 +1,6 @@
 //! Copy while PE storage is still valid. A failed copy is not an acceptance.
+use crate::abi;
 use crate::win_model::{Candidate, Composition, Context, Menu};
-use ime_companion_abi as abi;
 use std::ffi::c_void;
 
 #[derive(Debug, PartialEq)]
@@ -64,14 +64,30 @@ unsafe fn copy(view: &abi::Snapshot, op: u32) -> Result<Owned, i32> {
     Ok(Owned::Context(context))
 }
 
-pub struct Receiver<'a> {
-    pub op: u32,
-    pub accept: &'a dyn Fn() -> bool,
-    pub value: Option<Owned>,
+struct Receiver<'a> {
+    op: u32,
+    accept: &'a dyn Fn() -> bool,
+    value: Option<Owned>,
+}
+
+// Only the synchronous call gets the callback and its stack slot. Keep the
+// copy separate from the status: the probe also checks rejected deliveries.
+pub fn capture(
+    op: u32,
+    accept: &dyn Fn() -> bool,
+    call: impl FnOnce(abi::Observe, *mut c_void) -> i64,
+) -> (i64, Option<Owned>) {
+    let mut slot = Receiver {
+        op,
+        accept,
+        value: None,
+    };
+    let status = call(observe, std::ptr::from_mut(&mut slot).cast());
+    (status, slot.value)
 }
 
 #[winelib::callback]
-pub unsafe fn observe(cookie: *mut c_void, result: *const abi::Snapshot) -> i32 {
+unsafe fn observe(cookie: *mut c_void, result: *const abi::Snapshot) -> i32 {
     let outcome = std::panic::catch_unwind(|| {
         if cookie.is_null() || !cookie.cast::<Receiver>().is_aligned() {
             return 0;
@@ -95,7 +111,6 @@ pub unsafe fn observe(cookie: *mut c_void, result: *const abi::Snapshot) -> i32 
         abi::TERMINAL
     })
 }
-const _: abi::Observe = observe;
 
 #[cfg(test)]
 mod tests {
@@ -103,24 +118,40 @@ mod tests {
     use std::ptr;
 
     fn receive(view: &abi::Snapshot, op: u32) -> Option<Owned> {
-        let mut slot = Receiver {
-            op,
-            accept: &|| true,
-            value: None,
+        let (accepted, value) = capture(op, &|| true, |observe, cookie| {
+            i64::from(unsafe { observe(cookie, view) })
+        });
+        assert_eq!(accepted, i64::from(value.is_some()));
+        value
+    }
+
+    #[test]
+    fn rejection_keeps_the_first_copy_but_does_not_acknowledge_it() {
+        let view = abi::Snapshot {
+            flags: abi::HAS_COMMIT,
+            commit: abi::Text::borrowed("first"),
+            ..Default::default()
         };
-        let accepted = unsafe { observe(ptr::from_mut(&mut slot).cast(), view) };
-        assert_eq!(accepted, slot.value.is_some() as i32);
-        slot.value
+        let (status, value) = capture(abi::COMMIT, &|| false, |observe, cookie| {
+            assert_eq!(unsafe { observe(cookie, &view) }, 0);
+            assert_eq!(unsafe { observe(cookie, &abi::Snapshot::default()) }, 0);
+            i64::from(abi::REJECTED)
+        });
+        assert_eq!(status, i64::from(abi::REJECTED));
+        assert_eq!(value, Some(Owned::Commit(Some("first".into()))));
     }
 
     #[test]
     fn owns_strings_and_keeps_page_metadata() {
         let preedit = String::from("ni'hao");
         let text = String::from("你好\r\n世界");
+        // The i686 projection adds a zero-sized marker before the f64.
+        #[allow(clippy::needless_update)]
         let item = abi::Candidate {
             text: abi::Text::borrowed(&text),
             comment: abi::Text::borrowed("note"),
             quality: 0.25,
+            ..Default::default()
         };
         let view = abi::Snapshot {
             preedit: abi::Text::borrowed(&preedit),

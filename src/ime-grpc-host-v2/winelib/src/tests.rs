@@ -1,8 +1,8 @@
 //! Deterministic admission and cancellation tests without a Wine runtime.
+use crate::abi;
 use crate::proto::rime_service_v2::{rime_service_server::RimeService, *};
 use crate::queue::{drive, AdmissionError, Command, Queue, Reply, CAPACITY};
 use crate::service::Service;
-use ime_companion_abi as abi;
 use tonic::{Code, Request};
 
 #[test]

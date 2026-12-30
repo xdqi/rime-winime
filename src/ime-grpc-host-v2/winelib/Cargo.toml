@@ -17,12 +17,12 @@ socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tonic = { version = "0.12", features = ["transport"] }
 uuid = { version = "1", features = ["v4"] }
-ime-companion-abi = { path = "../companion/abi" }
-winelib = { git = "https://github.com/xdqi/winelib-rs", rev = "5790081c89503dedc03b9022b545cc9ac744899a" }
+winelib = { git = "https://github.com/xdqi/winelib-rs", rev = "9d73a7b46f4ff8fd0e76326a48c62b112380cda1" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "test-util"] }
 
 [build-dependencies]
+ime-companion-abi = { path = "../companion/abi" }
 tonic-build = "0.12"
-winelib-bindgen = { git = "https://github.com/xdqi/winelib-rs", rev = "5790081c89503dedc03b9022b545cc9ac744899a" }
+winelib-bindgen = { git = "https://github.com/xdqi/winelib-rs", rev = "9d73a7b46f4ff8fd0e76326a48c62b112380cda1" }

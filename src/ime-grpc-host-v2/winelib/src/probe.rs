@@ -1,25 +1,13 @@
 //! Explicit fixture probe, never run automatically.
-use crate::loader::Companion;
-use crate::receive::{Owned, Receiver};
-use crate::{receive, sys, win_model::KeyEvent};
-use ime_companion_abi as abi;
+use crate::abi;
+use crate::loader::{Companion, Startup};
+use crate::receive::Owned;
+use crate::sys;
 
 fn read(engine: &Companion, id: u64, op: u32, accept: bool) -> Owned {
-    let mut receiver = Receiver {
-        op,
-        accept: &|| accept,
-        value: None,
-    };
-    let status = unsafe {
-        engine.read(
-            op,
-            id,
-            receive::observe,
-            std::ptr::from_mut(&mut receiver).cast(),
-        )
-    };
+    let (status, value) = engine.read(op, id, &|| accept);
     assert_eq!(status, if accept { 1 } else { i64::from(abi::REJECTED) });
-    receiver.value.expect("missing callback")
+    value.expect("missing callback")
 }
 
 fn multiline(engine: &Companion, a: u64, b: u64) {
@@ -76,8 +64,9 @@ fn probe(engine: &Companion, tsf: bool) {
     assert_eq!(call(abi::OPEN, 1, 0), i64::from(abi::INVALID));
     assert_eq!(call(abi::COMMIT, 1, 0), i64::from(abi::INVALID));
     let a = call(abi::OPEN, 0, 0);
+    assert!(a > 0, "first open failed: {a}");
     let b = call(abi::OPEN, 0, 0);
-    assert!(a > 0 && b > 0 && a != b);
+    assert!(b > 0 && a != b, "invalid second open: {b}");
     let (a, b) = (a as u64, b as u64);
     for bad in [0, u64::MAX, (1u64 << 32) + a] {
         assert_eq!(
@@ -87,11 +76,8 @@ fn probe(engine: &Companion, tsf: bool) {
     }
     let type_word = |id, text: &str| {
         for ch in text.bytes() {
-            let key = KeyEvent {
-                keycode: ch.into(),
-                modifier: 0,
-            };
-            assert_eq!(engine.scalar(abi::KEY, id, key.keycode, key.modifier), 1);
+            // Exercise the same optional key export (or v1 fallback) as RPC.
+            assert_eq!(engine.key(id, ch.into(), 0), 1);
         }
     };
     type_word(a, "nihao");
@@ -104,7 +90,7 @@ fn probe(engine: &Companion, tsf: bool) {
     assert_eq!(call(abi::SELECT, a, 0), 1);
     let expected = Owned::Commit(Some("你好".into()));
     assert_eq!(read(engine, a, abi::COMMIT, false), expected);
-    assert_eq!(call(abi::KEY, a, 32), i64::from(abi::UNACKED));
+    assert_eq!(engine.key(a, 32, 0), i64::from(abi::UNACKED));
     assert_eq!(call(abi::SELECT, a, 0), i64::from(abi::UNACKED));
     let _ = read(engine, a, abi::CONTEXT, true);
     type_word(b, "shijie ");
@@ -162,19 +148,14 @@ pub(super) fn run(args: &[&str]) -> Result<(), String> {
     let ["--probe", dll, kind, path] = args else {
         return Err("usage: --probe DLL imm|tsf IME_PATH (isolated Pinyin fixtures only)".into());
     };
-    let text = abi::Text::borrowed(path);
-    let options = match *kind {
-        "imm" => abi::Options {
-            backend: abi::IMM,
-            ime_path: text,
-            ..Default::default()
-        },
-        "tsf" => abi::Options {
-            backend: abi::TSF,
-            flags: abi::UI_LESS,
-            tip_clsid: abi::Text::borrowed("{E7EA138E-69F8-11D7-A6EA-00065B844310}"),
-            tip_dll: text,
-            ..Default::default()
+    let startup = match *kind {
+        "imm" => Startup::Imm(path),
+        "tsf" => Startup::Tsf {
+            clsid: Some("{E7EA138E-69F8-11D7-A6EA-00065B844310}"),
+            name: None,
+            dll: Some(path),
+            ui_less: true,
+            wine_compat: false,
         },
         _ => return Err("expected imm or tsf".into()),
     };
@@ -182,25 +163,26 @@ pub(super) fn run(args: &[&str]) -> Result<(), String> {
     println!("ABI={:#x} Wine thread={}", abi::SIGNATURE, unsafe {
         sys::GetCurrentThreadId()
     });
-    let started = unsafe { engine.start(&options) };
+    // Trust the isolated fixture, including its COM registration, before activation.
+    let start = || unsafe { engine.start(startup, false) };
+    let started = start();
     if started != 1 {
         return Err(format!("companion startup failed: {started}"));
     }
-    let result = std::panic::catch_unwind(|| -> Result<(), String> {
-        let tsf = options.backend == abi::TSF;
-        if tsf {
-            check_tsf_fixture(path)?;
-        }
+    let tsf = matches!(startup, Startup::Tsf { .. });
+    let fixture = if tsf { check_tsf_fixture(path) } else { Ok(()) };
+    if fixture.is_ok() {
+        // A failed assertion can mean TERMINAL. Let main catch it without
+        // making another PE call, even STOP, on a potentially damaged engine.
         probe(&engine, tsf);
-        Ok(())
-    });
+    }
     let stopped = engine.scalar(abi::STOP, 0, 0, 0);
     if stopped != 1 {
         return Err(format!("companion stop failed: {stopped}"));
     }
+    fixture?;
     assert_eq!(engine.scalar(abi::OPEN, 0, 0, 0), i64::from(abi::FAILED));
-    assert_eq!(unsafe { engine.start(&options) }, abi::FAILED);
-    result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))?;
+    assert_eq!(start(), abi::FAILED);
     println!("probe: PASS");
     Ok(())
 }

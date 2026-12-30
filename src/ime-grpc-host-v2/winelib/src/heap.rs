@@ -1,6 +1,5 @@
 //! Startup only. Never probe an IME by loading it to decide whether to route.
 use clap::ValueEnum;
-use ime_companion_abi as abi;
 
 #[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
 pub enum Policy {
@@ -19,7 +18,7 @@ pub enum Policy {
 }
 
 impl Policy {
-    pub fn prepare(self, prepare: Option<abi::PrepareHeap>) -> Result<(), String> {
+    pub fn prepare(self, prepare: impl FnOnce(u32) -> Option<i32>) -> Result<(), String> {
         let cutoff = match self {
             // Empty qualification list. In particular --tip-dll need not be the
             // server selected by COM. Do not change policy after the first Open.
@@ -37,10 +36,8 @@ impl Policy {
             Self::Bytes128 => 128,
             Self::Bytes256 => 256,
         };
-        let prepare = prepare
+        let status = prepare(cutoff)
             .ok_or_else(|| format!("ime-heap: {cutoff} requires a routing-enabled companion"))?;
-        // Negotiated once from the trusted DLL, on the Wine owner thread.
-        let status = unsafe { prepare(cutoff) };
         if status != 1 {
             return Err(format!("ime-heap: {cutoff} preparation failed: {status}"));
         }
@@ -54,12 +51,20 @@ mod tests {
     use super::*;
     #[test]
     fn native_needs_no_export_and_explicit_never_silently_falls_back() {
-        assert!(Policy::Off.prepare(None).is_ok());
-        assert!(Policy::Auto.prepare(None).is_ok());
+        assert!(Policy::Off.prepare(|_| unreachable!()).is_ok());
+        assert!(Policy::Auto.prepare(|_| unreachable!()).is_ok());
         for v in ["16", "40", "64", "128", "256"] {
             let policy = Policy::from_str(v, false).unwrap();
-            assert!(policy.prepare(None).is_err());
-            assert!(abi::valid_heap_cutoff(v.parse().unwrap()));
+            assert!(policy.prepare(|_| None).is_err());
+            let expected = v.parse().unwrap();
+            assert!(crate::abi::valid_heap_cutoff(expected));
+            policy
+                .prepare(|n| {
+                    assert_eq!(n, expected);
+                    Some(1)
+                })
+                .unwrap();
+            assert!(policy.prepare(|_| Some(-1)).is_err());
         }
         for v in ["", "0", "all", "pass", "41", "512"] {
             assert!(Policy::from_str(v, false).is_err());

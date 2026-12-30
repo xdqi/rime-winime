@@ -1,9 +1,9 @@
 //! The reactor owns all gRPC messages. No API here can call Windows.
+use crate::abi;
 use crate::proto::rime_service_v2::{rime_service_server::RimeService, *};
 use crate::queue::{AdmissionError, Command, Queue, Reply};
 use crate::receive::Owned;
 use crate::session_id::SessionIds;
-use ime_companion_abi as abi;
 use tonic::{Request, Response, Status};
 
 pub struct Service {

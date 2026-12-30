@@ -1,4 +1,8 @@
 //! Default Linux Winelib entry point. Only --serve starts a Linux RPC reactor.
+// Bindings cover both DLL variants; offline tests use only the record types.
+#[allow(dead_code)]
+#[cfg_attr(test, allow(unused_imports))]
+mod abi;
 mod heap;
 #[cfg(not(test))]
 mod host;

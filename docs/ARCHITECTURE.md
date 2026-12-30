@@ -40,7 +40,11 @@ The [Windows RPC adapter](../src/ime-grpc-host-v2/src/backend/windows.rs) transl
 
 ### Default Linux Winelib host and in-process probe
 
-The [PE crate root](../src/ime-grpc-host-v2/src/companion.rs) builds the same IMM and TSF modules without the EXE's RPC dependencies. The [Winelib entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs) loads the matching DLL and checks the [v1 ABI](../src/ime-grpc-host-v2/companion/abi/src/lib.rs) before engine startup. `--probe` runs a fixture without a listener. `--serve` starts the default Linux host path:
+The [PE crate root](../src/ime-grpc-host-v2/src/companion.rs) builds the same IMM and TSF modules without the EXE's RPC dependencies. The [Winelib loader](../src/ime-grpc-host-v2/winelib/src/loader.rs) uses a resident binding generated from the same [v1 declarations](../src/ime-grpc-host-v2/companion/abi/src/contract.rs) as the PE exports. Both builds check the [record layouts](../src/ime-grpc-host-v2/companion/abi/src/shared.rs). The host checks the signature before startup. Missing `ime_key_v1` selects the original scalar key operation, never a retry after a key result. Once loaded, the DLL stays mapped until process exit, even on export or signature failure.
+
+Both modes pass borrowed startup strings to the loader, which builds `Options` only for the synchronous start call. The [snapshot receiver](../src/ime-grpc-host-v2/winelib/src/receive.rs) pairs its stack slot with the generated callback type for one call. Only the probe inspects copies of rejected deliveries.
+
+At the [entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs), `--probe` runs a fixture without a listener. A failed probe assertion exits through the entry point without calling the DLL again: the unexpected result may be terminal. `--serve` starts the default Linux host path:
 
 ```text
 v2 clients → Linux pthread: tonic + current-thread Tokio, validation and v2 conversion

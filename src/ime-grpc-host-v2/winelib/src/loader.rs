@@ -1,20 +1,20 @@
 //! Load on the Wine entry thread only. Never unload a DLL with native windows,
 //! callbacks or TIP workers that might still refer to its code.
-use crate::sys;
-use ime_companion_abi as abi;
-use std::{
-    ffi::{c_void, CStr},
-    marker::PhantomData,
-    rc::Rc,
-};
+use crate::abi;
+use crate::receive::{self, Owned};
 
-pub struct Companion {
-    pub heap_stats: Option<abi::HeapStats>,
-    pub prepare_heap: Option<abi::PrepareHeap>,
-    start: abi::Start,
-    call: abi::Call,
-    key: Option<abi::Key>,
-    _owner: PhantomData<Rc<()>>,
+pub struct Companion(abi::Engine);
+
+#[derive(Clone, Copy)]
+pub enum Startup<'a> {
+    Imm(&'a str),
+    Tsf {
+        clsid: Option<&'a str>,
+        name: Option<&'a str>,
+        dll: Option<&'a str>,
+        ui_less: bool,
+        wine_compat: bool,
+    },
 }
 
 impl Companion {
@@ -30,67 +30,81 @@ impl Companion {
         {
             return Err("expected an absolute Windows drive path to the companion".into());
         }
-        let name: Vec<_> = path.encode_utf16().chain([0]).collect();
-        let handle = unsafe { sys::LoadLibraryW(name.as_ptr()) };
-        if handle.is_null() {
-            return Err(format!("LoadLibraryW failed: {}", unsafe {
-                sys::GetLastError()
-            }));
-        }
-        let symbol = |name: &CStr| {
-            unsafe { sys::GetProcAddress(handle, name.as_ptr().cast()) }
-                .ok_or_else(|| format!("missing export {name:?}"))
-        };
-        let signature: abi::Abi = unsafe { std::mem::transmute(symbol(c"ime_abi_v1")?) };
-        let actual = unsafe { signature() };
+        let engine = unsafe { abi::Engine::load_resident(path) }.map_err(|e| e.to_string())?;
+        let actual = unsafe { engine.ime_abi_v1() };
         if actual != abi::SIGNATURE {
             return Err(format!(
                 "companion ABI mismatch: {actual:#x}, expected {:#x}",
                 abi::SIGNATURE
             ));
         }
-        let start: abi::Start = unsafe { std::mem::transmute(symbol(c"ime_start_v1")?) };
-        let call: abi::Call = unsafe { std::mem::transmute(symbol(c"ime_call_v1")?) };
-        // Negotiate before dispatch. Never retry a key to discover support.
-        let key = symbol(c"ime_key_v1")
-            .ok()
-            .map(|p| unsafe { std::mem::transmute::<_, abi::Key>(p) });
-        let prepare_heap = symbol(c"ime_prepare_heap_v1")
-            .ok()
-            .map(|p| unsafe { std::mem::transmute::<_, abi::PrepareHeap>(p) });
-        let heap_stats = symbol(c"ime_heap_stats_v1")
-            .ok()
-            .map(|p| unsafe { std::mem::transmute::<_, abi::HeapStats>(p) });
-        Ok(Self {
-            heap_stats,
-            prepare_heap,
-            start,
-            call,
-            key,
-            _owner: PhantomData,
-        })
+        Ok(Self(engine))
     }
 
     /// # Safety
-    /// All options buffers must be live and readable until start returns.
-    pub unsafe fn start(&self, options: &abi::Options) -> i32 {
-        unsafe { (self.start)(options) }
+    /// Only before startup, with no other thread entering Windows.
+    pub unsafe fn prepare_heap(&self, cutoff: u32) -> Option<i32> {
+        unsafe { self.0.ime_prepare_heap_v1(cutoff) }
+    }
+
+    pub fn heap_stats(&self) -> Option<u64> {
+        unsafe { self.0.ime_heap_stats_v1() }
+    }
+
+    /// # Safety
+    /// Trust the selected IME and runtime, including any TIP resolved by COM.
+    /// Wine compatibility requires supported factory bindings and exclusive
+    /// access to the module's imports during patching.
+    pub unsafe fn start(&self, startup: Startup<'_>, visible: bool) -> i32 {
+        let text = |s: Option<&str>| s.map(abi::Text::borrowed).unwrap_or_default();
+        let mut options = abi::Options::default();
+        match startup {
+            Startup::Imm(path) => {
+                options.backend = abi::IMM;
+                options.ime_path = abi::Text::borrowed(path);
+            }
+            Startup::Tsf {
+                clsid,
+                name,
+                dll,
+                ui_less,
+                wine_compat,
+            } => {
+                options.backend = abi::TSF;
+                options.tip_clsid = text(clsid);
+                options.tip_name = text(name);
+                options.tip_dll = text(dll);
+                if ui_less {
+                    options.flags |= abi::UI_LESS;
+                }
+                if wine_compat {
+                    options.flags |= abi::WINE_COMPAT;
+                }
+            }
+        }
+        if visible {
+            options.flags |= abi::VISIBLE;
+        }
+        // The PE copies all borrowed strings before returning.
+        unsafe { self.0.ime_start_v1(&options) }
     }
 
     pub fn key(&self, id: u64, keycode: u32, mask: u32) -> i64 {
-        match self.key {
-            Some(key) => unsafe { key(id, keycode, mask) },
-            None => self.scalar(abi::KEY, id, keycode, mask),
-        }
+        // None means the export was absent at load time, never a failed key.
+        unsafe { self.0.ime_key_v1(id, keycode, mask) }
+            .unwrap_or_else(|| self.scalar(abi::KEY, id, keycode, mask))
     }
 
     pub fn scalar(&self, op: u32, id: u64, arg: u32, mask: u32) -> i64 {
-        unsafe { (self.call)(op, id, arg, mask, None, std::ptr::null_mut()) }
+        unsafe {
+            self.0
+                .ime_call_v1(op, id, arg, mask, None, std::ptr::null_mut())
+        }
     }
 
-    /// # Safety
-    /// The callback and cookie must be paired and valid for this entire call.
-    pub unsafe fn read(&self, op: u32, id: u64, observe: abi::Observe, cookie: *mut c_void) -> i64 {
-        unsafe { (self.call)(op, id, 0, 0, Some(observe), cookie) }
+    pub fn read(&self, op: u32, id: u64, accept: &dyn Fn() -> bool) -> (i64, Option<Owned>) {
+        receive::capture(op, accept, |observe, cookie| unsafe {
+            self.0.ime_call_v1(op, id, 0, 0, Some(observe), cookie)
+        })
     }
 }

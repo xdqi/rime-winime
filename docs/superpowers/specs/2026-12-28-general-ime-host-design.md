@@ -175,6 +175,16 @@ Keep the Windows host and PE workspace clean under strict Clippy on both GNU tar
 
 Promote only observable, fixture-specific behavior into the [live tests](../../SETUP_AND_USAGE.md#isolated-lifecycle-regressions). Restart and process measurements require a disposable supervisor that owns both host generations. Keep private heap decoding, developer paths and timing comparisons out of acceptance tests. Empty activation growth and repeated edit correctness are separate checks; neither resolves the sustained-input stability question.
 
+## Resident companion bindings (2026-12-29)
+
+Generate the same-bitness loader from the [Windows declarations](../../../src/ime-grpc-host-v2/companion/abi/src/contract.rs) used to check the PE definitions. Use the generated records directly and compile the [same layout assertions and view checks](../../../src/ime-grpc-host-v2/companion/abi/src/shared.rs) against both representations. This replaces hand-written function pointer casts without adding per-call layout conversions or changing v1. Keep the Winelib callback attribute for i386 stack alignment.
+
+Use `load_resident` on the Wine entry thread. A normal unload, including after incomplete symbol resolution, is unsafe if native work still references the module. Do not leak a binding with `ManuallyDrop` or retry a failed load. The host still enforces trusted absolute paths, the signature check, explicit heap policy, ordered stop and synchronous snapshot lifetimes. Only a missing optional symbol may select the old key path; an unsuccessful call must never trigger replay.
+
+For both `--serve` and `--probe`, keep borrowed startup data and the observer/cookie pair inside synchronous calls to the generated binding. The caller supplies strings and an acceptance predicate, never a raw cookie. A rejected probe read can inspect its owned copy; the RPC path must not publish it. A terminal result must end the probe before another call, including cleanup. Do not add an unconditional stop guard.
+
+Require Linux tests and real probes on both architectures, including a provider without the optional key export. Check required-export and signature failures before dispatch and explicit heap startup with and without support. WoW64 remains a separate experiment: it needs its own PE32 snapshot conversion, failure policy and fixture matrix, not a change to the default x86 bundle.
+
 ## Scope and open items
 
 See the [staged plan](../plans/2026-12-28-general-ime-host.md) for checks and handoff. This records a design decision, not a deployment or validation result. Service packaging, endpoint allocation and migration of existing installations are deferred. Idle expiry, general transport recovery, per-schema client settings and RPC error semantics require separate behavior decisions. No existing prefix needs to be moved or modified to record this decision.
