@@ -16,10 +16,11 @@ Environment=PATH=/opt/wine-staging/bin:/usr/bin:/bin LANG=zh_CN.UTF-8 LOCPATH=/o
 Environment=WINEDLLOVERRIDES=mscoree,mshtml,winemenubuilder.exe,winedbg.exe=d
 # This is the ime profile. Omit --computing for the ID 4 baseline.
 ExecStartPre=/usr/bin/python3 -I /usr/local/libexec/ime-host-stop.py /opt/ime-16.11/host64 --check /system.slice/ime64.service
-ExecStart=/usr/bin/python3 -I /usr/local/libexec/sogou-cells.py apply /var/lib/sogou-cells /opt/ime-16.11/settings/SGTool.exe --computing
+# On systemd 257 JoinsNamespaceOf may also join the host's network. Isolate after joining.
+ExecStart=/usr/bin/unshare --map-current-user --net -- /usr/bin/python3 -I /usr/local/libexec/sogou-cells.py apply /var/lib/sogou-cells /opt/ime-16.11/settings/SGTool.exe --computing
 TimeoutStartSec=60s
 PrivateTmp=yes
-PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
