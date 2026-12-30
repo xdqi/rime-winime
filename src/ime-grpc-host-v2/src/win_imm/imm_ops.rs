@@ -326,10 +326,10 @@ fn decode_candidates(bytes: &[u8]) -> Option<Menu> {
             return None;
         }
         let mut text = Vec::new();
-        let mut chars = bytes.get(offset..)?.chunks_exact(2);
+        let (pairs, _) = bytes.get(offset..)?.as_chunks::<2>();
+        let mut chars = pairs.iter();
         loop {
-            let pair = chars.next()?;
-            let ch = u16::from_le_bytes([pair[0], pair[1]]);
+            let ch = u16::from_le_bytes(*chars.next()?);
             if ch == 0 {
                 break;
             }

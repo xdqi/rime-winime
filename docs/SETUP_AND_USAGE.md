@@ -24,7 +24,7 @@
 
 ### Windows IME DLL
 
-For TSF, follow the engine-specific instructions for [Sogou 16.11](TSF_SOGOU_1611.md) or [WeType and Google Japanese Input](TSF_WINE_COMPAT.md). A TIP does not require an IMM entry point. The DLL examples below are for **IMM**:
+For the Windows EXE, follow the engine-specific instructions for [Sogou 16.11](TSF_SOGOU_1611.md) or [WeType and Google Japanese Input](TSF_WINE_COMPAT.md). A TIP does not require an IMM entry point. The DLL examples below are for **IMM**:
 
 | IME | Version | Arch | Installer |
 |---|---|---|---|
@@ -32,7 +32,7 @@ For TSF, follow the engine-specific instructions for [Sogou 16.11](TSF_SOGOU_161
 | **Sogou 10.5b** | 10.5.0.4737 | 32-bit | `sogou_pinyin_105b_xp.exe` (Inno Setup, silent install) |
 | **Sogou 16.3** | 16.3.0.3318 | 64-bit | Community "green" (portable) package from wuyou.net; deployed via `a.bat` script (no Xvfb needed). |
 
-For 32-bit IMEs: place in Wine's `C:\Windows\system32\` inside a 32-bit prefix.
+For direct WoW64, use a **new** `WINEARCH=wow64` prefix and place PE32 files under `C:\Windows\syswow64\`. A legacy win32-only prefix is not a direct host32 fixture.
 For 64-bit IMEs: place in Wine's `C:\Windows\system32\` inside a 64-bit prefix.
 
 ---
@@ -41,70 +41,55 @@ For 64-bit IMEs: place in Wine's `C:\Windows\system32\` inside a 64-bit prefix.
 
 ### 1. Build the Linux host
 
-The default is **Winelib + a same-bitness Windows companion**. Use GNU Make, `protoc`, the MinGW-w64 linker for your IME and both matching Rust targets (`x86_64-unknown-linux-gnu` + `x86_64-pc-windows-gnu`, or `i686-unknown-linux-gnu` + `i686-pc-windows-gnu`). The [companion](../src/ime-grpc-host-v2/companion/Cargo.toml) and [Linux caller](../src/ime-grpc-host-v2/winelib/Cargo.toml) have separate Cargo lockfiles. Use a matching Windows GNU and Linux GNU architecture and a single Wine installation with development tools and Unix import archives. A WoW64-only build does not supply an i386 Unix runtime.
+The default Linux host in this tree uses **direct Winelib**. Both packages run ELF64 Rust. `BITS=64` calls a PE32+ IME natively. `BITS=32` uses Wine WoW64 with the generated PE32 dispatcher and ELF64 bridge, not Linux multilib or an i686 Rust host. Neither package uses `ime_companion.dll` or the private snapshot ABI. Keep the [separate control](../src/ime-grpc-host-v2/winelib-control/README.md) out of the package and its build directory.
 
-From `src/ime-grpc-host-v2`, with Rust 1.94 or newer, use a clean checkout of [winelib-rs](https://github.com/xdqi/winelib-rs) at the revision pinned by `winelib/Cargo.toml`. Build the matching CLI rather than mixing generator versions. Example for x64:
+Use Rust 1.94+, GNU Make, Git, `protoc`, Wine development tools and Unix import archives from one installation. WoW64 also needs i686 MinGW-w64. From `src/ime-grpc-host-v2`, point `WINELIB_RS` at a trusted local [winelib-rs](https://github.com/xdqi/winelib-rs) repository containing commit `67f970ff8c7ccde6b18594d9066dd3fea90fdd4c`. `make prepare` archives that commit under `target/winelib-rs`. COM support is upstream; no local patch or experimental worktree is required. It never checks out or updates the input repository. Do not edit that generated tree. Inspect and move stale output aside before rebuilding.
 
 ```bash
-# WINELIB_RS is the absolute path to a trusted upstream checkout.
-test "$(git -C "${WINELIB_RS:?}" rev-parse HEAD)" = 9d73a7b46f4ff8fd0e76326a48c62b112380cda1 || exit 1
-cargo build --locked --manifest-path "$WINELIB_RS/Cargo.toml" -p cargo-winelib --target-dir "$WINELIB_RS/target"
-export PATH="$WINELIB_RS/target/debug:$PATH"
+export WINELIB_RS=/absolute/path/to/winelib-rs
 export WINELIB_WINE_ROOT=/opt/wine-staging
 export PATH="$WINELIB_WINE_ROOT/bin:$PATH"
-cargo fetch --locked --manifest-path companion/Cargo.toml
+make prepare
+# Cache all locked dependencies on a build machine before frozen builds.
+cargo fetch --locked --manifest-path target/winelib-rs/Cargo.toml
 cargo fetch --locked --manifest-path winelib/Cargo.toml
-make                   # target/host64/
-# make BITS=32         # target/host32/; also requires Linux multilib
+make                  # target/host64/
+# make BITS=32        # target/host32/
 ```
 
-The [Makefile](../src/ime-grpc-host-v2/Makefile) uses frozen release builds and honors `CARGO_TARGET_DIR`. Copy the whole `host64` or `host32` directory as a unit, not just `ime-host`. Build outside the live service directory. The [launcher](../src/ime-grpc-host-v2/scripts/ime-host) requires an absolute `WINEPREFIX` pointing to a provisioned dedicated prefix with Wine `Z:` mapped to `/`. It selects its adjacent DLL, not a working-directory file. For custom mappings use `ime_winelib.exe --serve` with the explicit absolute Windows path. Run the matching Wine on `PATH` or set `WINELOADER` to an absolute executable path. No automatic fallback after failure.
+The [Makefile](../src/ime-grpc-host-v2/Makefile) builds its CLI from the same prepared sources. Use an absolute `CARGO_TARGET_DIR` to move build products and packages; preparation still uses the fixed path above. Build outside live service directories. Copy the **whole** [bundle](../src/ime-grpc-host-v2/winelib/README.md) as a unit. The [launcher](../src/ime-grpc-host-v2/scripts/ime-host) expects an absolute `WINEPREFIX` for a provisioned dedicated prefix. Run matching Wine on `PATH` or set `WINELOADER` to its absolute executable. The launcher does not create a sandbox or select another engine on failure.
 
 For manual TCP rollback, stop the host, wait for its listener and private prefix to be released, and explicitly reopen clients. `cargo fetch --locked` then `make exe` builds `target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe`; use `make exe BITS=32` for `i686-pc-windows-gnu`. Run it via `wine` with the same IME options. Plain `cargo build --release` on Linux still builds the native librime test backend, not a Windows IME host. No installer, service or prefix is migrated automatically.
 
 #### Experimental Winelib heap routing
 
-Normal builds need no additional source and use native Windows heaps. To build the [optional routing layer](superpowers/specs/2026-12-29-winelib-heap-routing-design.md), supply an absolute path to trusted **mimalloc 3.0.1** sources with `include/`, `src/static.c` and `LICENSE`. The tested Debian `3.0.1+ds` orig archive has SHA-256 `d00894960015ab2eecd0a8c738462796d6ef9ec2ec9c3f734eb85d1e57eb1ae3`. Build from the host directory, not the extracted source tree. The optional build also requires Clang with MinGW target support (tested with Clang 19), matching MinGW headers, `ar` and GCC. Clang compiles the allocator with native PE TLS rather than GCC's emulated thread storage. The companion links mimalloc statically without CRT replacement or `MIMALLOC_*` environment tuning, and pins the Rust interception dependency in its lockfile. Include all third-party notices when redistributing.
+This section applies only to the legacy [companion control](../src/ime-grpc-host-v2/winelib-control/README.md). Direct builds use native Windows heaps and do not accept `--ime-heap`. To build the [optional routing layer](superpowers/specs/2026-12-29-winelib-heap-routing-design.md), supply an absolute path to trusted **mimalloc 3.0.1** sources with `include/`, `src/static.c` and `LICENSE`. The tested Debian `3.0.1+ds` orig archive has SHA-256 `d00894960015ab2eecd0a8c738462796d6ef9ec2ec9c3f734eb85d1e57eb1ae3`. Build from the host directory, not the extracted source tree. The optional build also requires Clang with MinGW target support (tested with Clang 19), matching MinGW headers, `ar` and GCC. Clang compiles the allocator with native PE TLS rather than GCC's emulated thread storage. The companion links mimalloc statically without CRT replacement or `MIMALLOC_*` environment tuning, and pins the Rust interception dependency in its lockfile. Include all third-party notices when redistributing.
 
 ```bash
 export MIMALLOC_SRC=/absolute/path/to/mimalloc-3.0.1
 cargo fetch --locked --manifest-path companion/Cargo.toml
-make heap-control           # builds host64 and heap-control64; does not run Wine
-make heap-control BITS=32   # builds host32 and heap-control32
+make heap-control           # builds only heap-control64; does not run Wine
+make heap-control BITS=32   # builds only heap-control32
 ```
 
 Only in the [isolated test environment](#running-tests), mount the matching `heap-control64` or `heap-control32` directory as `/app`. Run `wine /app/control.exe busy` to check rejection with another Windows thread present, then `wine /app/control.exe` in a fresh process. Require `heap busy control: PASS` and `heap control: PASS`, both exiting 0. The test uses separate producer and consumer DLLs, heap walking, wrong-owner and failed resize controls, concurrent readers, worker exit, private heap reuse, pressure and migration. Do not ship the test directory.
 
-For a trial, append `--ime-heap 40` to the normal Winelib service arguments in a **fresh isolated process**. `auto` currently has no qualified combinations; it and `off` both leave the native entries untouched. Explicit modes require Wine reporting `12.0-rc3`, an otherwise idle Windows owner thread and a routing-enabled companion. They fail startup on missing support. The version check is not a compatibility guarantee. A 32 MiB exclusive virtual arena serves selected allocations on ordinary heaps. On pressure new allocations can fall back to Wine. The launcher reports the effective policy at startup and nonzero routing/fallback counts before normal shutdown (32-bit wrapping counters, not live memory). Restart with `--ime-heap off` to roll back. No Wine files, IME settings, RPC messages, helper processes or standalone EXE options are changed.
+For a trial, append `--ime-heap 40` to the legacy control service arguments in a **fresh isolated process**. `auto` currently has no qualified combinations; it and `off` both leave the native entries untouched. Explicit modes require Wine reporting `12.0-rc3`, an otherwise idle Windows owner thread and a routing-enabled companion. They fail startup on missing support. The version check is not a compatibility guarantee. A 32 MiB exclusive virtual arena serves selected allocations on ordinary heaps. On pressure new allocations can fall back to Wine. The launcher reports the effective policy at startup and nonzero routing/fallback counts before normal shutdown (32-bit wrapping counters, not live memory). Restart with `--ime-heap off` to roll back. No Wine files, IME settings, RPC messages, helper processes or standalone EXE options are changed.
 
 This is **not a transparent Windows heap replacement**. Only ordinary positive-size allocations on the process heap or newly observed growable private heaps are considered. Excess private heaps beyond 128 concurrent tracked lifetimes stay native. Consumers requiring exception-raising resizes, special heap flags or unsupported metadata behavior are not qualified. Do not use this setting to qualify an unknown IME or Wine build. Installation changes the current process's heap entry points; a partial installation failure terminates the host rather than switching allocators in place.
 
-#### Direct ABI probe
+#### Offline checks
 
-Run only **inside** an isolated fixture with a disposable matching prefix, a private clipboard and no external routes. The launcher itself does not isolate Wine. Supply the trusted companion via an absolute Windows path. The probe loads code before it can inspect the ABI. With the launcher pair and DLL mounted under `/app`, choose one matching fixture per fresh process:
-
-```bash
-# x86 QQ Pinyin 6.6 IMM:
-/app/ime_winelib.exe --probe 'Z:\app\ime_companion.dll' imm 'C:\windows\system32\QQPinyin.ime'
-# x64 Sogou 16.3 IMM: use SogouPY.ime instead. For x64 Sogou 16.11 headless TSF:
-/app/ime_winelib.exe --probe 'Z:\app\ime_companion.dll' tsf 'C:\windows\system32\SogouTSF.ime'
-```
-
-Check both exit status and `probe: PASS`. The TSF fixture checks the loaded `SogouTSF.ime` path before sending keys: a registered COM server can take precedence over the fallback path. Use the full path as loaded, not an alias. This tests the direct ABI, not network delivery. Record private wineserver exit separately.
-
-For offline tests use `cargo test --locked --manifest-path companion/abi/Cargo.toml` and `cargo test --locked --manifest-path winelib/Cargo.toml`. Also run the Winelib tests with `--target i686-unknown-linux-gnu` on a multilib machine: the generated record initializers must compile with the i386 alignment markers. Cross-build the Windows unit tests with `cargo test-win64 --locked --manifest-path companion/Cargo.toml --no-run` (or `test-win32`). Run the resulting test executable only with an isolated runner. Run each of these filters in a **separate process**: each intentionally disables further dispatch.
-
-- `--ignored --exact win_tsf::worker::disconnected_sta_is_terminal`
-- `--ignored --exact win_tsf::worker::idle_panic_blocks_waiting_job`
+Run the [direct unit and generation checks](../src/ime-grpc-host-v2/winelib/README.md#verification) after `make prepare`. The [old ABI fixture](../src/ime-grpc-host-v2/winelib-control/README.md) is not a startup mode of `ime-host`. Only the companion workspace has the ABI and fault-injection tests.
 
 #### Serve gRPC v2 from Linux
 
-Use the same isolation as the probe. Start **one** of the following in a fresh matching prefix with private loopback and no other listener at this address:
+Use a fresh disk-backed prefix, private desktop and clipboard, no external routes and a private loopback. Start **one** of the following in a fresh matching prefix with private loopback and no other listener at this address:
 
 ```bash
 # x86 IMM
 /app/ime-host --bind 127.0.0.1:50051 \
-  --ime-type imm --ime-path 'C:\windows\system32\QQPinyin.ime'
+  --ime-type imm --ime-path 'C:\windows\syswow64\QQPinyin.ime'
 
 # x64 TSF
 /app/ime-host --bind 127.0.0.1:50051 \
@@ -112,7 +97,7 @@ Use the same isolation as the probe. Start **one** of the following in a fresh m
   --tip-dll 'C:\windows\system32\SogouTSF.ime' --tsf-ui-less
 ```
 
-Point a v2 client inside the same network namespace at that endpoint. The default address is `127.0.0.1:50051`; keep this plaintext service isolated. `--serve` uses the EXE's backend, TIP and display option names and environment variables, not the unused session timeout. Registered COM activation still precedes explicit TIP DLL fallback. `--help` lists the options. There is no schema routing or automatic session expiry.
+Point a v2 client inside the same network namespace at that endpoint. The default address is `127.0.0.1:50051`; keep this plaintext service isolated. The direct TSF path requires `--tip-clsid`. Without `--tip-dll` it uses registered COM activation; supplying an absolute DLL path selects its class factory directly. It initializes a real worker before listening. `--help` lists the options. There is no schema routing or automatic session expiry.
 
 For ordered shutdown send Linux SIGTERM to the **actual host PID** reported by `Winelib RPC pid=...` in its PID namespace. Verify process identity first: the launcher can be a separate Wine `start.exe`, particularly on x64. Check the process exit status and private wineserver wait independently. The host does not force-stop a hung native call or kill IME helpers.
 
@@ -207,7 +192,7 @@ Before starting Wine, verify [IPv4 and IPv6 isolation](#network-isolation-iptabl
 
 Choose **one** example in a fresh shell, using a new, empty prefix path. Match the launcher, prefix architecture and IME. For Sogou 10.5b use a separate x86 prefix instead of the QQ Pinyin prefix.
 
-For QQ Pinyin, the command below accepts **6.6.6304.400 only**. For **6.7.6800.400**, use the [separate helper copy and matching manifests](IMM_QQPINYIN_SLIM.md#qq-pinyin-67) instead, including for settings. Use the resulting package's `prefix` directory in the wrapper below.
+For QQ Pinyin, the command below accepts **6.6.6304.400 only**. For **6.7.6800.400**, use the [separate helper copy and matching manifests](IMM_QQPINYIN_SLIM.md#qq-pinyin-67) instead, including for settings. This helper provisions a win32-only prefix for the Windows EXE, **not** direct host32. For direct host32 provision a new WoW64 prefix with the matching x86 runtime, private registry and dictionaries. Do not convert an existing prefix in place.
 
 ```bash
 # QQ Pinyin 6.6.6304.400 x86, from the repository root; the destination must not exist.
@@ -226,7 +211,7 @@ wineboot -i
 
 Use an isolated installer environment for the selected IME. For Sogou 10.5b, the installer needs a display. Both [QQ Pinyin offline recipes](IMM_QQPINYIN_SLIM.md) already install the x86 `pureIME` image, dictionaries and registry values. Do not overwrite it with the different top-level `QQPinyin.ime`. For Sogou 16.3 see the [installation example](#sogou-163-green-package-installation).
 
-The hidden IMM host uses a message-only window. A TSF host can use a real or message-only EDIT; see [editor capture requirements](TSF_SOGOU_1611.md#multiline-input).
+The hidden IMM host uses a message-only window. Direct TSF enables a per-session message-only EDIT only without DISPLAY and WAYLAND_DISPLAY. A TSF host can use a real or message-only EDIT; see [editor capture requirements](TSF_SOGOU_1611.md#multiline-input).
 
 ### 3. Suppress Wine Dialogs
 
@@ -241,14 +226,14 @@ Create `run_host.sh`:
 
 ```bash
 #!/bin/bash
-export WINEPREFIX="$HOME/qqpinyin-6.6.6304.400/prefix"
-export WINEARCH=win32
+export WINEPREFIX="${QQ_WOW64_PREFIX:?Set a provisioned isolated WoW64 prefix}"
+export WINEARCH=wow64
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree=d;mshtml=d"
 
 exec /path/to/host32/ime-host \
   --bind 127.0.0.1:50051 \
-  --ime-path "C:\\windows\\system32\\QQPinyin.ime"
+  --ime-path "C:\\windows\\syswow64\\QQPinyin.ime"
 ```
 
 For 64-bit Sogou 16.3, use a separate wrapper and set `remote/backend_address` to `127.0.0.1:50056`:
@@ -273,15 +258,15 @@ exec /path/to/host64/ime-host \
 | Flag | Env Variable | Default | Description |
 |---|---|---|---|
 | `--bind` | `GRPC_BIND_ADDR` | `127.0.0.1:50051` | gRPC listen address |
-| `--ime-heap` | `GRPC_IME_HEAP` | `auto` | Winelib only. `off`, `auto` (currently native), or an explicit experimental cutoff in bytes: `16`, `40`, `64`, `128`, `256`. |
-| `--ime-type` | `GRPC_IME_TYPE` | `imm` | Select `imm` or `tsf` at startup on Windows targets |
+| `--ime-heap` | `GRPC_IME_HEAP` | `auto` | Legacy companion control only. `off`, `auto` (currently native), or an explicit experimental cutoff in bytes: `16`, `40`, `64`, `128`, `256`. |
+| `--ime-type` | `GRPC_IME_TYPE` | `imm` | Select `imm` or `tsf` at startup |
 | `--tip-clsid` | `GRPC_TIP_CLSID` | unset | TSF class ID |
-| `--tip-name` | `GRPC_TIP_NAME` | unset | TSF display name substring |
-| `--tip-dll` | `GRPC_TIP_DLL` | unset | TIP filename or full DLL path with CLSID for an unregistered TIP |
+| `--tip-name` | `GRPC_TIP_NAME` | unset | Windows EXE only: TSF display name substring |
+| `--tip-dll` | `GRPC_TIP_DLL` | unset | Direct: trusted absolute Windows DLL path with CLSID; EXE: also accepts a filename |
 | `--tsf-ui-less` | `GRPC_TSF_UI_LESS` | `false` | Require UI-less TSF activation and host UI elements |
-| `--tsf-wine-compat` | `GRPC_TSF_WINE_COMPAT` | `false` | Opt in to the documented x64 Wine compatibility path for WeType or Google Japanese Input |
+| `--tsf-wine-compat` | `GRPC_TSF_WINE_COMPAT` | `false` | Windows EXE only: opt in to the documented x64 Wine compatibility path for WeType or Google Japanese Input |
 | `--ime-path` | `GRPC_IME_PATH` | `C:\Windows\system32\SogouPY.ime` | Path to `.ime` DLL (Wine path) |
-| `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Show the host window on a private desktop. [Headless x64 Wine TSF](TSF_SOGOU_1611.md#multiline-input) can receive pastes without this flag. |
+| `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Windows EXE only: show the host window on a private desktop. [Headless x64 Wine TSF](TSF_SOGOU_1611.md#multiline-input) can receive pastes without this flag. |
 | `--session-timeout-sec` | `GRPC_SESSION_TIMEOUT_SEC` | `600` | EXE only, parsed but unused. Explicitly destroy sessions; TSF permits 32 open sessions. |
 
 ### rime-remote Schema
@@ -745,12 +730,12 @@ At 200, 600 and 1,000 empty opens and closes the supervisor samples the mapped o
 Use a dedicated Wine test runner for the matching target; none is configured by the repository. Run one case per process because the DLL is cached. `IME_PATH` is required and must be a Windows path in the disposable test prefix. The example below assumes the x86 QQ Pinyin fixture and a separately configured, isolated runner.
 
 ```bash
-IME_PATH='C:\windows\system32\QQPinyin.ime' cargo test-win32 --locked --test test_imm -- --exact test_basic_nihao_commit
+IME_PATH='C:\windows\syswow64\QQPinyin.ime' cargo test-win32 --locked --test test_imm -- --exact test_basic_nihao_commit
 ```
 
 `test_basic_nihao_commit` and `test_grpc_nihao_commit` check each key-down on the same type of Pinyin fixture. Both read the commit before the context without a delay. Letters must be accepted and leave nonempty preedit without committing; Space must be accepted, commit exactly `你好` and clear the preedit. A second read must be empty. The ignored `probe_*` cases preserve the historical extra raw key-up and delay for diagnosis only. Compare `probe_basic_nihao_commit` on a fresh copy of the same fixture to investigate release handling. The Windows version probe is also ignored and is not conversion evidence.
 
-To verify [requested releases](GRPC_PROTOCOL.md#processkey), rebuild the client and the service (including the PE and the Linux launcher for Winelib). In a fresh isolated fixture with `GRPC_SERVER_ADDR` set as above, choose **one** matching test per process:
+To verify [requested releases](GRPC_PROTOCOL.md#processkey), rebuild the client and the service (including the entire selected Winelib bundle). In a fresh isolated fixture with `GRPC_SERVER_ADDR` set as above, choose **one** matching test per process:
 
 ```bash
 # Sogou 16.11 TSF
@@ -766,7 +751,7 @@ Each types `ni` and taps Backspace three times. Only TSF should request releases
 The [blocking tests](../src/ime-grpc-host-v2/tests/test_windows_backend.rs) exercise all six operations without an RPC server or Tokio runtime. Use the same isolated runner and a fresh prefix overlay per invocation. `blocking_imm_sessions` also supports x64 Sogou 16.3 IMM. `blocking_tsf_sessions` expects the Sogou 16.11 x64 TIP, not an IMM DLL.
 
 ```bash
-IME_PATH='C:\windows\system32\QQPinyin.ime' cargo test-win32 --locked --test test_windows_backend -- --ignored --exact blocking_imm_sessions
+IME_PATH='C:\windows\syswow64\QQPinyin.ime' cargo test-win32 --locked --test test_windows_backend -- --ignored --exact blocking_imm_sessions
 IME_PATH='C:\windows\system32\SogouTSF.ime' cargo test-win64 --locked --test test_windows_backend -- --ignored --exact blocking_tsf_sessions
 ```
 

@@ -2,7 +2,7 @@
 use super::*;
 use crate::proto::rime_service_v2::{GetCommitRequest, GetCommitResponse, OpenSessionResponse};
 use crate::queue::{self, Command, Reply};
-use crate::receive::Owned;
+
 use futures_util::stream;
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -116,13 +116,13 @@ async fn exercise(case: Case) {
             Command::Open => Ok(Reply::Opened(7)),
             Command::Commit(7) if barrier.is_none() => {
                 second.take().unwrap().send(()).unwrap();
-                Ok(Reply::Snapshot(Owned::Commit(Some("y".repeat(128)))))
+                Ok(Reply::Commit(Some("y".repeat(128))))
             }
             Command::Commit(7) => {
                 let (started, held) = barrier.take().unwrap();
                 started.send(()).unwrap();
                 held.blocking_recv().unwrap();
-                Ok(Reply::Snapshot(Owned::Commit(Some("x".repeat(SIZE)))))
+                Ok(Reply::Commit(Some("x".repeat(SIZE))))
             }
             _ => panic!("unexpected {command:?}"),
         })

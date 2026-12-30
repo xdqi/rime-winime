@@ -1,0 +1,3 @@
+[env]
+# Plain Cargo otherwise selects the native ELF64 ABI, even with feature wow64.
+WINELIB_TARGET = "wow64"

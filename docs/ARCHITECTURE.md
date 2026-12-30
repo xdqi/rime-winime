@@ -10,10 +10,10 @@ Run **one configured IME per host process**, with a dedicated writable Wine pref
 |---|---|---|
 | Windows engine, `--ime-type imm` (default) | [ImmRimeAdapter](../src/ime-grpc-host-v2/src/win_imm/mod.rs) | Window, input context (HIMC), page tracking and pending text |
 | Windows engine, `--ime-type tsf` | [TsfRimeAdapter](../src/ime-grpc-host-v2/src/win_tsf/worker.rs) | A single-threaded COM apartment (STA), text input processor (TIP), document, text store, EDIT, candidates and pending text |
-| Default Linux Winelib `--serve` | Linux v2 service and matching Windows companion | Same IMM or TSF owners as the EXE; no additional session registry. |
+| Default Linux Winelib | ELF64 v2 service with direct Win32 bindings | A Wine worker, private HIMC or TSF document, and owned results per session. |
 | Standalone native Linux test binary | [NativeRimeBackend](../src/ime-grpc-host-v2/src/backend/native.rs) | A native librime session; attempts to select `luna_pinyin`. Candidate selection RPC returns false. This does not exercise Windows IMEs. |
 
-The host binary must match the bitness of the loaded IME, not the frontend. The default listener is `127.0.0.1:50051`. The C++ client uses insecure gRPC over TCP unless built with the optional Weasel Hyper-V transport and given a `hvsock:` address. The Winelib host [accepts VSOCK directly](../src/ime-grpc-host-v2/winelib/src/transport.rs): the same tonic service handles each HTTP/2 stream without a proxy or intermediate TCP connection. Multiple explicit listeners share one queue and the same IME sessions. A VSOCK CID is not peer authentication.
+Select the Windows view by IME width, not frontend width. Both Linux packages are ELF64; the x86 package uses WoW64 mixed memory. The default listener is `127.0.0.1:50051`. The C++ client uses insecure gRPC over TCP unless built with the optional Weasel Hyper-V transport and given a `hvsock:` address. The Winelib host [accepts VSOCK directly](../src/ime-grpc-host-v2/winelib/src/transport.rs): the same tonic service handles each HTTP/2 stream without a proxy or intermediate TCP connection. Multiple explicit listeners share one queue and the same IME sessions. A VSOCK CID is not peer authentication.
 
 The host does not provision or enforce isolation. Separate prefixes do not guarantee private displays, clipboards or network policies. Restrict access to each listener and apply [outbound isolation](SETUP_AND_USAGE.md#network-isolation-iptables) before installation. For editor capture, also isolate the desktop and clipboard.
 
@@ -38,27 +38,31 @@ The processor disconnects notifiers, unregisters the state and destroys its sess
 
 The [Windows RPC adapter](../src/ime-grpc-host-v2/src/backend/windows.rs) translates between generated v2 messages and [owned Windows values](../src/ime-grpc-host-v2/src/win_model.rs). [WindowsBackend](../src/ime-grpc-host-v2/src/win_backend.rs) provides six blocking operations for an owner thread. IMM executes directly. For TSF the executable awaits the STA replies instead of blocking the reactor; a synchronous caller waits for those same jobs without a Tokio runtime. Neither path creates a second session table.
 
-### Default Linux Winelib host and in-process probe
+### Direct Linux Winelib host
 
-The [PE crate root](../src/ime-grpc-host-v2/src/companion.rs) builds the same IMM and TSF modules without the EXE's RPC dependencies. The [Winelib loader](../src/ime-grpc-host-v2/winelib/src/loader.rs) uses a resident binding generated from the same [v1 declarations](../src/ime-grpc-host-v2/companion/abi/src/contract.rs) as the PE exports. Both builds check the [record layouts](../src/ime-grpc-host-v2/companion/abi/src/shared.rs). The host checks the signature before startup. Missing `ime_key_v1` selects the original scalar key operation, never a retry after a key result. Once loaded, the DLL stays mapped until process exit, even on export or signature failure.
-
-Both modes pass borrowed startup strings to the loader, which builds `Options` only for the synchronous start call. The [snapshot receiver](../src/ime-grpc-host-v2/winelib/src/receive.rs) pairs its stack slot with the generated callback type for one call. Only the probe inspects copies of rejected deliveries.
-
-At the [entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs), `--probe` runs a fixture without a listener. A failed probe assertion exits through the entry point without calling the DLL again: the unexpected result may be terminal. `--serve` starts the default Linux host path:
+The [entry point](../src/ime-grpc-host-v2/winelib/src/lib.rs) uses [generated bindings](../src/ime-grpc-host-v2/winelib/build.rs) for both targets. The PE32+ view calls COM through its native ABI. The PE32 view uses the generated i386 launcher and dispatch bridge with guest-width pointer slots and guest-addressable storage. No project-specific PE service, private snapshots or v1 DLL contract are involved. The old [companion control](../src/ime-grpc-host-v2/winelib-control/README.md) remains a separate experiment.
 
 ```text
 v2 clients → Linux pthread: tonic + current-thread Tokio, validation and v2 conversion
-           → bounded FIFO → Wine entry thread → matching Rust PE → IMM or per-session TSF STA
-           ← owned reply ← synchronous borrowed callback for snapshots
+           → bounded FIFO → Wine entry thread → selected Wine worker → IMM or TSF
+           ← owned replies; local receipts for new sessions and nonempty commits
 ```
+
+The [engine](../src/ime-grpc-host-v2/winelib/src/engine.rs) opens a real worker before listening and assigns opaque session IDs to at most 32 active documents. Handles and interface owners stay on that worker. An idle STA may dispatch sent messages, but not queued timers during another worker's desktop operation. Direct [IMM](../src/ime-grpc-host-v2/winelib/src/imm/mod.rs) uses a message-only window, per-session HIMC and public DDI exports. Direct [TSF](../src/ime-grpc-host-v2/winelib/src/tsf/mod.rs) uses the selected class factory or a registered TIP. It shares the EXE's key map, menu tracking and UI-less wait policy.
+
+The native Wine context receives an [ACP text store](../src/ime-grpc-host-v2/winelib/src/tsf/editor/store.rs) and composition owner. The TIP-facing context, ACP ranges, composition views and properties use the same UTF-16 document. Native locks and edit cookies grant different permissions. A [bounded FIFO](../src/ime-grpc-host-v2/winelib/src/tsf/editor/store/grants.rs) defers asynchronous requests to the document STA. Outstanding grants prevent commit collection. Closing cancels queued work; only a clean headless UI-less Sogou worker may remain parked. No old document, pending output or token is assigned to a new client.
+
+The [manager](../src/ime-grpc-host-v2/winelib/src/tsf/thread_mgr_wrap.rs) tracks document, focus and profile events and keeps a headless language bar. The [profile adapter](../src/ime-grpc-host-v2/winelib/src/tsf/profile.rs) uses registered profiles when available and initializes keyboard compartments without replacing existing shared values. Sogou text-edit subscriptions go to Wine rather than receiving synthetic end-edit notifications. As in the Windows host, recycled Sogou workers skip the extra proxy document-focus callback but retain native, thread and key-sink focus notifications.
+
+[Selection](../src/ime-grpc-host-v2/winelib/src/tsf/selection.rs) translates the visible index into an absolute index for `ITfCandidateListUIElementBehavior`. It checks focus, list identity, page and highlight before `Finalize`. A self-closing list requires a write in the same composition and a stable retained choice. Without the interface, or for the WeType exception, the host verifies keyboard navigation and confirms with Space. It never retries by keyboard after changing the list. In headless Wine a focused session's EDIT can receive the result of a composing key or selection. Document text takes precedence.
 
 The [Linux service](../src/ime-grpc-host-v2/winelib/src/service.rs) and EXE share [v2 model conversions](../src/ime-grpc-host-v2/src/win_rpc.rs), not a registry of session IDs. The [queue](../src/ime-grpc-host-v2/winelib/src/queue.rs) admits up to 16 waiting calls in addition to one active call, across all sessions. Admission does not wait for capacity. An abandoned queued read, key, selection or open is skipped; an admitted destroy stays ordered. A dispatched operation finishes on its owner. Open waits for a local receipt from the RPC handler. If the handler disappears before taking the ID, even after the channel send succeeds, the owner closes the unpublished session. This does not recover a lost network reply.
 
-On SIGTERM the [reactor](../src/ime-grpc-host-v2/winelib/src/reactor.rs) stops admission and closes its listener. The [owner](../src/ime-grpc-host-v2/winelib/src/host.rs) drains the FIFO, joins the reactor and stops the PE. After native drain, local RPC bodies and pending writes have two seconds to flush. An idle peer need not answer an HTTP/2 shutdown PING. This limit does not interrupt native calls or guarantee remote receipt. A terminal PE result disconnects pending replies and exits without reentering the DLL. An idle STA failure becomes visible at the next PE call, not via an asynchronous health notification.
+On SIGTERM the [reactor](../src/ime-grpc-host-v2/winelib/src/reactor.rs) stops admission and closes its listener. The [owner](../src/ime-grpc-host-v2/winelib/src/host.rs) drains the FIFO, joins the reactor and joins the remaining Wine workers. After native drain, local RPC bodies and pending writes have two seconds to flush. An idle peer need not answer an HTTP/2 shutdown PING. This limit does not interrupt native calls or guarantee remote receipt.
 
-A synchronous callback borrows strings and candidates only until it returns. The Linux receiver copies them before accepting. If a commit is rejected, its exact text stays on the IMM session or TSF worker, separate from any later native result. A new key or selection for that session is blocked until an explicit read accepts the text or the caller closes the session. This is local handoff, not an acknowledgment from a remote client. Native faults still affect the whole process.
+If the RPC handler drops a nonempty commit before local receipt, the FIFO owner retains the exact result separately from later native output. A new key or selection for that session is blocked until a new read accepts the text or the session is closed. This is not an acknowledgment from a remote client. Native faults still affect the whole process.
 
-### IMM
+### Windows EXE: IMM
 
 The executable calls the adapter directly, not through `channel_adapter.rs`. The DLL entry points are cached process-wide. Each [session](../src/ime-grpc-host-v2/src/win_imm/session.rs) normally uses a message-only window; `--show-window` opts into a top-level window with an EDIT target when available. The adapter switches the active context and filters queued messages by session window.
 
@@ -66,7 +70,7 @@ The executable calls the adapter directly, not through `channel_adapter.rs`. The
 
 Candidate confirmation verifies the native highlight and visible list before Space. Return is only used for a consumed Space that left the composition and menu unchanged. A partial selection can succeed without final text.
 
-### TSF
+### Windows EXE: TSF
 
 The [worker](../src/ime-grpc-host-v2/src/win_tsf/worker.rs) prewarms the first STA and limits open sessions to 32. Only owned requests and results cross the queue. The owning thread creates and tears down the document and TIP, pumps messages and handles keys. On a clean close the UI-less Sogou policy may park a worker without its document until the next open. Retained workers count toward the high-water mark rather than accumulating per request. Other profiles still tear down the TIP. Per-session COM objects do not guarantee that an external engine supports parallel compositions: see the [WeType and Google Japanese Input limits](TSF_WINE_COMPAT.md).
 

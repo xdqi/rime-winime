@@ -1,0 +1,3 @@
+[env]
+# Match make BITS=64. Use WINELIB_TARGET=wow64 for the mixed ABI.
+WINELIB_TARGET = "x86_64"

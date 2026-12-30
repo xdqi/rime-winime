@@ -1,7 +1,8 @@
 //! Explicit fixture probe, never run automatically.
 use crate::abi;
-use crate::loader::{Companion, Startup};
+use crate::loader::Companion;
 use crate::receive::Owned;
+use crate::startup::Startup;
 
 fn read(engine: &Companion, id: u64, op: u32, accept: bool) -> Owned {
     let (status, value) = engine.read(op, id, &|| accept);
@@ -132,15 +133,9 @@ pub fn fixture(engine: &Companion, tsf: bool, multiline_ready: bool) -> Result<(
     } else {
         Startup::Imm(r"C:\windows\syswow64\QQPinyin.ime")
     };
-    let result = unsafe { engine.start(options, false) };
-    if result != 1 {
-        return Err(format!("startup: {result}"));
-    }
+    unsafe { options.start(engine.api, false) }?;
     probe(engine, tsf && multiline_ready);
-    let stopped = engine.scalar(abi::STOP, 0, 0, 0);
-    if stopped != 1 {
-        return Err(format!("stop: {stopped}"));
-    }
+    engine.stop()?;
     println!("probe: PASS");
     Ok(())
 }

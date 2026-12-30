@@ -1,18 +1,23 @@
 //! The reactor owns all gRPC messages. No API here can call Windows.
-use crate::abi;
 use crate::proto::rime_service_v2::{rime_service_server::RimeService, *};
-use crate::queue::{AdmissionError, Command, Queue, Reply};
-use crate::receive::Owned;
+use crate::queue::{AdmissionError, Command, Error, Queue, Reply};
 use crate::session_id::SessionIds;
-use tonic::{Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 
 pub struct Service {
     queue: Queue,
     ids: SessionIds,
 }
 
-fn unexpected() -> Status {
-    Status::internal("unexpected companion reply")
+// Keep tonic's metadata and details out of the internal command result.
+struct CallError(Code, &'static str);
+const UNEXPECTED: CallError = CallError(Code::Internal, "unexpected IME reply");
+const UNAVAILABLE: CallError = CallError(Code::Unavailable, "IME owner stopped");
+
+impl From<CallError> for Status {
+    fn from(error: CallError) -> Self {
+        Self::new(error.0, error.1)
+    }
 }
 
 impl Service {
@@ -23,38 +28,40 @@ impl Service {
         }
     }
 
-    async fn call(&self, cmd: Command) -> Result<Reply, Status> {
-        let unavailable = || Status::unavailable("IME owner stopped");
+    async fn call(&self, cmd: Command) -> Result<Reply, CallError> {
         let rx = self.queue.submit(cmd).map_err(|e| match e {
-            AdmissionError::Full => Status::resource_exhausted("IME queue full"),
-            AdmissionError::Closed => unavailable(),
+            AdmissionError::Full => CallError(Code::ResourceExhausted, "IME queue full"),
+            AdmissionError::Closed => UNAVAILABLE,
         })?;
-        match rx.await.map_err(|_| unavailable())?.accept() {
+        match rx.await.map_err(|_| UNAVAILABLE)?.accept() {
             Ok(reply) => Ok(reply),
-            Err(abi::UNKNOWN_SESSION) => match cmd {
+            Err(Error::UnknownSession) => match cmd {
                 Command::Key(..) => Ok(Reply::Key {
                     accepted: false,
                     request_release: false,
                 }),
                 Command::Select(..) => Ok(Reply::Flag(false)),
                 Command::Close(_) => Ok(Reply::Flag(true)),
-                Command::Commit(_) => Ok(Reply::Snapshot(Owned::Commit(None))),
-                Command::Context(_) => Ok(Reply::Snapshot(Owned::Context(Default::default()))),
-                Command::Open => Err(unexpected()),
+                Command::Commit(_) => Ok(Reply::Commit(None)),
+                Command::Context(_) => Ok(Reply::Context(Default::default())),
+                Command::Open => Err(UNEXPECTED),
             },
-            Err(abi::FAILED) if cmd == Command::Open => {
-                Err(Status::internal("Failed to open session"))
+            Err(Error::Failed) if cmd == Command::Open => {
+                Err(CallError(Code::Internal, "Failed to open session"))
             }
-            Err(abi::UNACKED) => Err(Status::failed_precondition("read pending commit first")),
-            Err(abi::REJECTED) => Err(Status::internal("snapshot not accepted")),
-            Err(_) => Err(unavailable()),
+            Err(Error::Unacked) => Err(CallError(
+                Code::FailedPrecondition,
+                "read pending commit first",
+            )),
+            Err(Error::Rejected) => Err(CallError(Code::Internal, "snapshot not accepted")),
+            Err(_) => Err(UNAVAILABLE),
         }
     }
 
-    async fn flag(&self, cmd: Command) -> Result<bool, Status> {
+    async fn flag(&self, cmd: Command) -> Result<bool, CallError> {
         match self.call(cmd).await? {
             Reply::Flag(value) => Ok(value),
-            _ => Err(unexpected()),
+            _ => Err(UNEXPECTED),
         }
     }
 }
@@ -66,7 +73,7 @@ impl RimeService for Service {
         _: Request<OpenSessionRequest>,
     ) -> Result<Response<OpenSessionResponse>, Status> {
         let Reply::Opened(session) = self.call(Command::Open).await? else {
-            return Err(unexpected());
+            return Err(UNEXPECTED.into());
         };
         Ok(Response::new(OpenSessionResponse {
             session_id: self.ids.encode(session),
@@ -87,7 +94,7 @@ impl RimeService for Service {
             request_release,
         } = self.call(Command::Key(id, (&key).into())).await?
         else {
-            return Err(unexpected());
+            return Err(UNEXPECTED.into());
         };
         Ok(Response::new(ProcessKeyResponse {
             session_id: req.session_id,
@@ -102,11 +109,11 @@ impl RimeService for Service {
         request: Request<GetContextRequest>,
     ) -> Result<Response<GetContextResponse>, Status> {
         let session_id = request.into_inner().session_id;
-        let Reply::Snapshot(Owned::Context(context)) = self
+        let Reply::Context(context) = self
             .call(Command::Context(self.ids.decode(&session_id)))
             .await?
         else {
-            return Err(unexpected());
+            return Err(UNEXPECTED.into());
         };
         Ok(Response::new(GetContextResponse {
             session_id,
@@ -119,11 +126,11 @@ impl RimeService for Service {
         request: Request<GetCommitRequest>,
     ) -> Result<Response<GetCommitResponse>, Status> {
         let session_id = request.into_inner().session_id;
-        let Reply::Snapshot(Owned::Commit(text)) = self
+        let Reply::Commit(text) = self
             .call(Command::Commit(self.ids.decode(&session_id)))
             .await?
         else {
-            return Err(unexpected());
+            return Err(UNEXPECTED.into());
         };
         Ok(Response::new(GetCommitResponse {
             session_id,

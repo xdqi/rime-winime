@@ -1,0 +1,29 @@
+[package]
+name = "ime-winelib"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ime-companion-abi = { path = "../companion/abi" }
+clap = { version = "4.5", features = ["derive", "env"] }
+futures-util = { version = "0.3", default-features = false }
+http-body-util = "0.1"
+libc = "0.2"
+prost = "0.13"
+socket2 = { version = "0.6", features = ["all"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
+tonic = { version = "0.12", features = ["transport"] }
+uuid = { version = "1", features = ["v4"] }
+winelib = { features = ["wow64"], git = "https://github.com/xdqi/winelib-rs", rev = "3ee89b8769841dacbe11856492a63cfd6d653f52" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "test-util"] }
+
+[build-dependencies]
+ime-companion-abi = { path = "../companion/abi" }
+tonic-build = "0.12"
+winelib-bindgen = { git = "https://github.com/xdqi/winelib-rs", rev = "3ee89b8769841dacbe11856492a63cfd6d653f52" }

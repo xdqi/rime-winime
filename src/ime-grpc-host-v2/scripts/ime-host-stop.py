@@ -41,9 +41,21 @@ def find_owner(group, bundle, prefix, stack):
     if not group.startswith('/') or '..' in Path(group).parts or not group.endswith('.service'):
         raise RuntimeError('expected a dedicated system service cgroup')
     procs = Path('/sys/fs/cgroup') / group.lstrip('/') / 'cgroup.procs'
-    paths = (bundle / 'ime_winelib.exe.so', bundle / 'ime_companion.dll')
+    # Fail closed on ambiguous bundles. The direct native launcher is a
+    # script, not a mapped object. Its ELF module identifies the Wine owner.
+    native = bundle / 'ime_winelib.exe.so'
+    mixed = bundle / 'x86_64-unix/winelib_bridge.so'
+    legacy = bundle / 'ime_companion.dll'
+    if mixed.is_file():
+        if native.exists() or legacy.exists():
+            raise RuntimeError('mixed Winelib bundle')
+        paths = (mixed, bundle / 'i386-windows/winelib_bridge.dll', bundle / 'i386-windows/ime_winelib.exe')
+    elif legacy.is_file():
+        paths = (native, legacy)
+    else:
+        paths = (native,)
     modules = {path.stat().st_ino: path for path in paths}
-    if len(modules) != 2 or not os.path.isabs(prefix):
+    if len(modules) != len(paths) or not os.path.isabs(prefix):
         raise RuntimeError('expected distinct host modules and an absolute WINEPREFIX')
     owners = []
     for pid in sorted(set(map(int, procs.read_text().split()))):

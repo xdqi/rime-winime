@@ -1,5 +1,7 @@
 pub mod backend;
 pub mod proto {
+    // Tonic fixes generated RPC signatures to Result<_, Status>.
+    #[allow(clippy::result_large_err)]
     pub mod rime_service_v2 {
         tonic::include_proto!("rime.service.v2");
     }

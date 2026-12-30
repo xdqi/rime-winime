@@ -1,8 +1,9 @@
-//! Wine entry-thread startup, synchronous dispatch and final teardown.
-use crate::abi;
-use crate::loader::{Companion, Startup};
-use crate::queue::{self, Command, Outcome, Queue, Reply};
+//! Linux transport and session ownership are separate from Wine calls.
 use crate::transport::Endpoint;
+use crate::{
+    engine::{Config, Engine},
+    queue::{self, Queue},
+};
 use clap::{Parser, ValueEnum};
 use std::thread;
 use tokio::sync::oneshot;
@@ -19,9 +20,6 @@ enum Backend {
     about = "Serve one Windows IME via Linux gRPC v2. Use a dedicated Wine prefix."
 )]
 struct Args {
-    /// Absolute Windows path to the matching, trusted companion DLL.
-    #[arg(long, value_name = "DLL")]
-    serve: String,
     /// IP:PORT, vsock::PORT (CID ANY) or vsock:1:PORT (local only). Repeat for both transports.
     #[arg(
         long,
@@ -32,9 +30,6 @@ struct Args {
     bind: Vec<Endpoint>,
     #[arg(long, env = "GRPC_IME_TYPE", value_enum, default_value = "imm")]
     ime_type: Backend,
-    /// Native by default. Explicit byte cutoffs require an experimental routing build.
-    #[arg(long, env = "GRPC_IME_HEAP", value_enum, default_value = "auto")]
-    ime_heap: crate::heap::Policy,
     #[arg(
         long,
         env = "GRPC_IME_PATH",
@@ -56,77 +51,50 @@ struct Args {
 }
 
 impl Args {
-    fn start(&self, engine: &Companion) -> Result<(), String> {
-        let startup = match self.ime_type {
-            Backend::Imm => Startup::Imm(&self.ime_path),
-            Backend::Tsf => Startup::Tsf {
-                clsid: self.tip_clsid.as_deref(),
-                name: self.tip_name.as_deref(),
-                dll: self.tip_dll.as_deref(),
-                ui_less: self.tsf_ui_less,
-                wine_compat: self.tsf_wine_compat,
-            },
+    fn config(&self) -> Result<Config, String> {
+        if self.show_window || self.tsf_wine_compat || self.tip_name.is_some() {
+            return Err("direct host requires explicit paths or a registered CLSID; visible UI, name lookup and Wine compatibility factories are not enabled".into());
+        }
+        let absolute = |s: &str| {
+            if s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && s.as_bytes().get(1..3) == Some(b":\\")
+                && !s.contains('\0')
+            {
+                Ok(s.to_string())
+            } else {
+                Err("expected a trusted absolute Windows path".to_owned())
+            }
         };
-        // The dedicated prefix and IME configuration are trusted deployment inputs.
-        match unsafe { engine.start(startup, self.show_window) } {
-            1 => Ok(()),
-            status => Err(format!("companion startup failed: {status}")),
+        match self.ime_type {
+            Backend::Imm => Ok(Config::Imm(absolute(&self.ime_path)?)),
+            Backend::Tsf => {
+                let raw = self.tip_clsid.as_deref().ok_or("--tip-clsid is required")?;
+                let clsid = uuid::Uuid::parse_str(raw)
+                    .map_err(|_| "invalid TIP CLSID")?
+                    .as_u128();
+                if clsid == 0 {
+                    return Err("empty TIP CLSID".into());
+                }
+                Ok(Config::Tsf {
+                    clsid,
+                    ui_less: self.tsf_ui_less,
+                    dll: self.tip_dll.as_deref().map(absolute).transpose()?,
+                })
+            }
         }
     }
 }
 
-fn execute(engine: &Companion, command: Command, accept: &dyn Fn() -> bool) -> Outcome {
-    let status = match command {
-        Command::Open => engine.scalar(abi::OPEN, 0, 0, 0),
-        Command::Close(id) => engine.scalar(abi::CLOSE, id as u64, 0, 0),
-        Command::Key(id, key) => engine.key(id as u64, key.keycode, key.modifier),
-        Command::Select(id, index) => engine.scalar(abi::SELECT, id as u64, index, 0),
-        Command::Context(id) | Command::Commit(id) => {
-            let op = if matches!(command, Command::Context(_)) {
-                abi::CONTEXT
-            } else {
-                abi::COMMIT
-            };
-            let (result, value) = engine.read(op, id as u64, accept);
-            if result == 1 {
-                return value.map(Reply::Snapshot).ok_or(abi::TERMINAL);
-            }
-            result
+pub fn run(argv: Vec<String>) -> Result<(), String> {
+    let args = match Args::try_parse_from(argv) {
+        Ok(args) => args,
+        Err(e) if e.use_stderr() => return Err(e.to_string()),
+        Err(e) => {
+            print!("{e}");
+            return Ok(());
         }
     };
-    match (command, status) {
-        (_, n) if n < 0 => Err(i32::try_from(n).unwrap_or(abi::TERMINAL)),
-        (Command::Open, n) if n > 0 => usize::try_from(n)
-            .map(Reply::Opened)
-            .map_err(|_| abi::TERMINAL),
-        (Command::Key(..), 0 | 1 | abi::ACCEPTED_WITH_RELEASE) => Ok(Reply::Key {
-            accepted: status != 0,
-            request_release: status == abi::ACCEPTED_WITH_RELEASE,
-        }),
-        (Command::Select(..), 0 | 1) => Ok(Reply::Flag(status == 1)),
-        (Command::Close(_), 1) => Ok(Reply::Flag(true)),
-        _ => Err(abi::TERMINAL),
-    }
-}
-
-fn stop(engine: &Companion) -> Result<(), String> {
-    match engine.scalar(abi::STOP, 0, 0, 0) {
-        1 => Ok(()),
-        status => Err(format!("companion stop failed: {status}")),
-    }
-}
-
-pub fn run(argv: &[&str], engine: &Companion) -> Result<(), String> {
-    let args =
-        match Args::try_parse_from(std::iter::once("ime_winelib").chain(argv.iter().copied())) {
-            Ok(args) => args,
-            Err(e) if e.use_stderr() => return Err(e.to_string()),
-            Err(e) => {
-                print!("{e}");
-                return Ok(());
-            }
-        };
-
+    let config = args.config()?;
     let (queue, jobs) = Queue::new();
     let (ready, signal_ready) = oneshot::channel();
     let (done, drained) = oneshot::channel();
@@ -138,25 +106,19 @@ pub fn run(argv: &[&str], engine: &Companion) -> Result<(), String> {
     let Ok(bind) = signal_ready.blocking_recv() else {
         return reactor.join().map_err(|_| "RPC startup panicked")?;
     };
-    if let Err(e) = args
-        .ime_heap
-        .prepare(|cutoff| unsafe { engine.prepare_heap(cutoff) })
-        .and_then(|()| args.start(engine))
-        .and_then(|()| engine.report_heap("started"))
-    {
-        drop(bind);
-        let _ = reactor.join();
-        return Err(e);
-    }
-    // If TERM arrived during startup the reactor already dropped its sender;
-    // drive then sees a disconnected FIFO and proceeds directly to STOP.
+    let mut engine = match Engine::start(config) {
+        Ok(engine) => engine,
+        Err(e) => {
+            drop(bind);
+            let _ = reactor.join();
+            return Err(e);
+        }
+    };
     let _ = bind.send(());
-    let result = queue::drive(jobs, |cmd, accept| execute(engine, cmd, accept));
+    let result = queue::drive(jobs, |cmd, _| engine.execute(cmd));
     let _ = done.send(());
     let transport = reactor.join();
-    // A terminal companion must never be reentered, even to stop it.
-    result.map_err(|code| format!("companion dispatch terminated: {code}"))?;
-    engine.report_heap("drained")?;
-    stop(engine)?;
-    transport.map_err(|_| "RPC reactor panicked".to_string())?
+    engine.stop()?;
+    result.map_err(|e| format!("IME dispatch stopped: {e:?}"))?;
+    transport.map_err(|_| "RPC reactor panicked".to_owned())?
 }

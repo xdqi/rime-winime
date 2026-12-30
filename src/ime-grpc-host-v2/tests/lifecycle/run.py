@@ -56,7 +56,7 @@ def main():
     mounts = {"/app/client": args.client,
               "/app/supervisor.py": Path(__file__).with_name("supervisor.py")}
     if args.bundle:
-        for name in ("ime-host", "ime_winelib.exe", "ime_winelib.exe.so", "ime_companion.dll"):
+        for name in ("ime-host", "ime_winelib.exe", "ime_winelib.exe.so"):
             mounts["/app/" + name] = args.bundle / name
     else:
         mounts["/app/host.exe"] = args.exe

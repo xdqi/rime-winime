@@ -1,5 +1,6 @@
 use xkeysym::key as xk;
 
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, VkKeyScanW, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_0, VK_1, VK_2, VK_3, VK_4, VK_5,
     VK_6, VK_7, VK_8, VK_9, VK_BACK, VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
@@ -8,7 +9,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT,
     VK_RWIN, VK_SPACE, VK_TAB, VK_UP,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{KF_ALTDOWN, KF_REPEAT, KF_UP};
+
+#[cfg(not(windows))]
+use crate::w::{MapVirtualKeyW, VkKeyScanW};
+#[cfg(not(windows))]
+use windows_sys::Win32::UI::{
+    Input::KeyboardAndMouse::{
+        MAPVK_VK_TO_VSC, VK_0, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9, VK_BACK,
+        VK_CAPITAL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_INSERT, VK_LCONTROL,
+        VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4,
+        VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_CLEAR, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+        VK_OEM_PLUS, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN,
+        VK_SPACE, VK_TAB, VK_UP,
+    },
+    WindowsAndMessaging::{KF_ALTDOWN, KF_REPEAT, KF_UP},
+};
+#[cfg(not(windows))]
+#[derive(Clone, Copy)]
+pub struct VirtualKey(pub u16);
+#[cfg(not(windows))]
+use VirtualKey as VIRTUAL_KEY;
 
 pub fn is_shifted_char(keycode: u32) -> bool {
     match keycode {
@@ -39,7 +61,7 @@ pub fn is_shifted_char(keycode: u32) -> bool {
 }
 
 pub fn rime_to_vk(keycode: u32) -> VIRTUAL_KEY {
-    match keycode {
+    let code = match keycode {
         xk::BackSpace => VK_BACK,
         xk::Tab => VK_TAB,
         xk::Return => VK_RETURN,
@@ -86,12 +108,16 @@ pub fn rime_to_vk(keycode: u32) -> VIRTUAL_KEY {
         xk::asterisk => VK_8,
         xk::parenleft => VK_9,
         xk::parenright => VK_0,
-        c if (xk::A..=xk::Z).contains(&c) => VIRTUAL_KEY(c as u16),
-        c if (xk::a..=xk::z).contains(&c) => VIRTUAL_KEY((c - 0x20) as u16),
-        c if (xk::_0..=xk::_9).contains(&c) => VIRTUAL_KEY(c as u16),
-        c if c < 0x7F => unsafe { VIRTUAL_KEY((VkKeyScanW(c as u16) & 0xFF) as u16) },
-        _ => VIRTUAL_KEY(keycode as u16),
-    }
+        c if (xk::A..=xk::Z).contains(&c) => return VIRTUAL_KEY(c as u16),
+        c if (xk::a..=xk::z).contains(&c) => return VIRTUAL_KEY((c - 0x20) as u16),
+        c if (xk::_0..=xk::_9).contains(&c) => return VIRTUAL_KEY(c as u16),
+        c if c < 0x7F => return unsafe { VIRTUAL_KEY((VkKeyScanW(c as u16) & 0xFF) as u16) },
+        _ => return VIRTUAL_KEY(keycode as u16),
+    };
+    #[cfg(windows)]
+    return code;
+    #[cfg(not(windows))]
+    VIRTUAL_KEY(code)
 }
 
 pub fn make_l_key_data(vk: VIRTUAL_KEY, is_keyup: bool, is_alt: bool) -> u32 {
@@ -106,16 +132,6 @@ pub fn make_l_key_data(vk: VIRTUAL_KEY, is_keyup: bool, is_alt: bool) -> u32 {
     }
 
     (repeat_count & 0xFFFF) | (hi << 16)
-}
-
-#[cfg(not(windows))]
-pub fn rime_to_vk(keycode: u32) -> VIRTUAL_KEY {
-    VIRTUAL_KEY(keycode as u16)
-}
-
-#[cfg(not(windows))]
-pub fn make_l_key_data(_vk: VIRTUAL_KEY, _is_keyup: bool, _is_alt: bool) -> u32 {
-    0
 }
 
 #[cfg(test)]

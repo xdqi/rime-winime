@@ -300,4 +300,5 @@ async fn listen(
 }
 
 #[cfg(test)]
+#[path = "reactor/tests.rs"]
 mod tests;

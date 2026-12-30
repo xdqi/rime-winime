@@ -1,6 +1,6 @@
 //! Real low addresses for the generated projection, without a Wine runner.
 use super::*;
-use std::ptr;
+use std::{mem::size_of, ptr};
 
 struct Page(*mut u8);
 impl Page {
@@ -18,22 +18,22 @@ impl Page {
         assert_ne!(p, libc::MAP_FAILED);
         Self(p.cast())
     }
-    fn snapshot(&self, value: Snapshot) -> Ptr32<Snapshot> {
+    fn snapshot(&self, value: Snapshot) -> *const Snapshot {
         assert!(size_of::<Snapshot>() <= 128);
         let p = self.0.cast::<Snapshot>();
         unsafe { p.write(value) };
-        Ptr32::try_from_ptr(p).unwrap()
+        p
     }
     fn text(&self, bytes: &[u8]) -> Text {
         assert!(bytes.len() <= 1024);
         let p = unsafe { self.0.add(3072) };
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len()) };
         Text {
-            data: Ptr32::try_from_ptr(p).unwrap(),
+            data: ConstPtr32::try_from_ptr(p).unwrap(),
             len: bytes.len() as u32,
         }
     }
-    fn menu(&self, n: u32) -> Ptr32<Snapshot> {
+    fn menu(&self, n: u32) -> *const Snapshot {
         assert!(128 + n as usize * size_of::<Row>() <= 3072);
         let text = self.text("你好\r\n世界".as_bytes());
         let first = unsafe { self.0.add(128).cast::<Row>() };
@@ -60,7 +60,7 @@ impl Page {
             highlight: 1,
             total: 45,
             count: n,
-            items: Ptr32::try_from_ptr(first).unwrap(),
+            items: ConstPtr32::try_from_ptr(first).unwrap(),
             ..Default::default()
         })
     }
@@ -133,14 +133,14 @@ fn bad_dimensions_and_bad_utf8_never_reach_accept() {
         assert_eq!(rx.finish(i64::from(abi::REJECTED)).1, None);
     };
     for addr in [0, 3, 0xffff_fff0] {
-        rejects(abi::CONTEXT, Ptr32::from_addr(addr));
+        rejects(abi::CONTEXT, ptr::without_provenance(addr));
     }
     for (addr, count) in [(0, 1), (1, 1), (0xffff_fff8, 1), (8, 4097), (8, u32::MAX)] {
         rejects(
             abi::CONTEXT,
             page.snapshot(Snapshot {
                 flags: abi::HAS_MENU,
-                items: Ptr32::from_addr(addr),
+                items: ConstPtr32::from_addr(addr),
                 count,
                 ..Default::default()
             }),
@@ -150,15 +150,15 @@ fn bad_dimensions_and_bad_utf8_never_reach_accept() {
         Text::default(),
         page.text(&[0xff]),
         Text {
-            data: Ptr32::from_addr(0xffff_fffe),
+            data: ConstPtr32::from_addr(0xffff_fffe),
             len: 8,
         },
         Text {
-            data: Ptr32::from_addr(1),
+            data: ConstPtr32::from_addr(1),
             len: 0x80000000,
         },
         Text {
-            data: Ptr32::null(),
+            data: ConstPtr32::null(),
             len: 1,
         },
     ] {
@@ -181,7 +181,24 @@ fn bad_dimensions_and_bad_utf8_never_reach_accept() {
 }
 
 #[test]
-fn no_publication_after_bridge_error_or_false_success() {
+fn nested_bad_text_is_not_acknowledged() {
+    let page = Page::new();
+    let snapshot = page.menu(2);
+    // Corrupt only the last row. The outer record and row array are valid.
+    let last = unsafe { page.0.add(128).cast::<Row>().add(1) };
+    unsafe {
+        (*last).comment = Text {
+            data: ConstPtr32::from_addr(0xffff_fffe),
+            len: 8,
+        };
+    }
+    let rx = Receiver::new(abi::CONTEXT, &|| panic!("accepted a broken row"));
+    assert_eq!(unsafe { rx.observe(snapshot) }, 0);
+    assert_eq!(rx.finish(i64::from(abi::REJECTED)).1, None);
+}
+
+#[test]
+fn no_publication_after_terminal_status_or_false_success() {
     let page = Page::new();
     let p = page.menu(2);
     let fail = (i64::from(abi::TERMINAL), None);
@@ -193,4 +210,59 @@ fn no_publication_after_bridge_error_or_false_success() {
     let rx = Receiver::new(abi::CONTEXT, &|| false);
     assert_eq!(unsafe { rx.observe(p) }, 0);
     assert_eq!(rx.finish(1), fail);
+}
+
+#[test]
+fn callback_requires_a_matching_scope_and_cannot_displace_it() {
+    let page = Page::new();
+    let view = page.menu(1);
+    let mut byte = 0u8;
+    let token = ptr::from_mut(&mut byte).cast();
+    let active = || unsafe { observe(token, view) };
+    assert_eq!(active(), abi::TERMINAL);
+    let (status, value) = dispatch(abi::CONTEXT, &|| true, token, || {
+        assert_eq!(unsafe { observe(ptr::null_mut(), view) }, abi::TERMINAL);
+        assert_eq!(
+            dispatch(abi::COMMIT, &|| true, token, || panic!("nested call")),
+            (i64::from(abi::TERMINAL), None)
+        );
+        assert_eq!(active(), 1);
+        assert_eq!(active(), 0);
+        1
+    });
+    assert_eq!(status, 1);
+    assert!(matches!(value, Some(Owned::Context(_))));
+    assert_eq!(active(), abi::TERMINAL);
+}
+
+#[test]
+fn callback_rejects_out_of_range_before_borrowing_or_accepting() {
+    let mut byte = 0u8;
+    let token = ptr::from_mut(&mut byte).cast();
+    let page = Page::new();
+    let valid = page.snapshot(Snapshot::default());
+    for address in [0, 3, 0xffff_fff0, 0x1_0000_0000] {
+        let rejected = i64::from(abi::REJECTED);
+        let result = dispatch(abi::COMMIT, &|| panic!("invalid snapshot"), token, || {
+            assert_eq!(
+                unsafe { observe(token, ptr::without_provenance(address)) },
+                0
+            );
+            // An invalid first attempt must still consume the one callback slot.
+            assert_eq!(unsafe { observe(token, valid) }, 0);
+            rejected
+        });
+        assert_eq!(result, (rejected, None));
+    }
+}
+
+#[test]
+fn callback_scope_is_cleared_on_unwind_in_the_test_runner() {
+    let mut byte = 0u8;
+    let token = ptr::from_mut(&mut byte).cast();
+    let panic = std::panic::catch_unwind(|| {
+        dispatch(abi::COMMIT, &|| true, token, || panic!("test only"));
+    });
+    assert!(panic.is_err());
+    assert_eq!(unsafe { observe(token, ptr::null()) }, abi::TERMINAL);
 }

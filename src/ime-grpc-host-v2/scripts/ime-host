@@ -7,7 +7,6 @@ case ${WINEPREFIX:-} in
     *) fail 'set WINEPREFIX to an absolute, dedicated prefix' ;;
 esac
 [ -f "$WINEPREFIX/system.reg" ] || fail 'prefix not provisioned'
-[ "$(realpath -e "$WINEPREFIX/dosdevices/z:")" = / ] || fail 'expected Wine Z: to map to /; use --serve directly for custom mappings'
 if [ "${WINELOADER+x}" ]; then
     case $WINELOADER in
         /*) [ -f "$WINELOADER" ] && [ -x "$WINELOADER" ] || fail 'WINELOADER is not executable' ;;
@@ -16,7 +15,14 @@ if [ "${WINELOADER+x}" ]; then
 fi
 launcher=$(realpath -e "$0") || fail 'cannot locate launcher'
 bin=$(dirname "$launcher")
-for file in ime_winelib.exe ime_winelib.exe.so ime_companion.dll; do
-    [ -f "$bin/$file" ] || fail "missing $file"
-done
-exec "$bin/ime_winelib.exe" --serve "Z:$(printf '%s' "$bin/ime_companion.dll" | tr / '\\')" "$@"
+[ ! -e "$bin/ime_companion.dll" ] || fail 'mixed direct and legacy bundle'
+export WINEDLLPATH="$bin${WINEDLLPATH:+:$WINEDLLPATH}"
+if [ -f "$bin/i386-windows/ime_winelib.exe" ]; then
+    [ ! -e "$bin/ime_winelib.exe.so" ] || fail 'mixed architectures'
+    for file in i386-windows/winelib_bridge.dll x86_64-unix/winelib_bridge.so; do
+        [ -f "$bin/$file" ] || fail "missing $file"
+    done
+    exec "${WINELOADER:-wine}" "$bin/i386-windows/ime_winelib.exe" "$@"
+fi
+[ -f "$bin/ime_winelib.exe.so" ] && [ -x "$bin/ime_winelib.exe" ] || fail 'incomplete native bundle'
+exec "$bin/ime_winelib.exe" "$@"

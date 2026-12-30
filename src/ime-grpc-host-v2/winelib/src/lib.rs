@@ -1,91 +1,97 @@
-//! Disposable WoW64 fixture host, not a deployment entry point.
-use ime_companion_abi as abi;
-mod heap;
-#[cfg(not(test))]
-mod host;
+//! Linux v2 RPC transport and in-process Wine IME sessions.
+mod queue;
+mod reactor;
+mod service;
+mod transport;
 mod proto {
     pub mod rime_service_v2 {
         tonic::include_proto!("rime.service.v2");
     }
 }
+#[cfg(test)]
+#[path = "tsf/editor/anchors.rs"]
+mod anchors;
+#[cfg(test)]
+#[path = "imm/batch.rs"]
+mod batch;
 #[cfg(not(test))]
-mod loader;
+mod engine;
 #[cfg(not(test))]
-mod probe;
-
-mod queue;
-mod reactor;
-mod receive;
-mod service;
+mod host;
+#[cfg(not(test))]
+mod imm;
+#[cfg(not(test))]
+mod keys;
 #[path = "../../src/session_id.rs"]
 mod session_id;
+#[cfg(not(test))]
+mod startup;
 #[cfg(test)]
 mod tests;
-mod transport;
+#[cfg(not(test))]
+mod tsf;
+#[cfg(not(test))]
+#[path = "../../src/win_keymap.rs"]
+mod win_keymap;
+#[path = "../../src/win_menu.rs"]
+mod win_menu;
 #[path = "../../src/win_model.rs"]
 mod win_model;
 #[path = "../../src/win_rpc.rs"]
 mod win_rpc;
-#[cfg(test)]
-include!(concat!(env!("OUT_DIR"), "/winelib.rs"));
+#[cfg(all(not(test), not(winelib_target = "wow64")))]
+#[allow(
+    dead_code,
+    non_snake_case,
+    non_camel_case_types,
+    non_upper_case_globals,
+    clippy::upper_case_acronyms,
+    clippy::type_complexity
+)]
+mod w {
+    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+}
+#[cfg(all(not(test), not(winelib_target = "wow64")))]
+#[allow(
+    dead_code,
+    non_snake_case,
+    non_camel_case_types,
+    non_upper_case_globals,
+    clippy::upper_case_acronyms,
+    clippy::type_complexity
+)]
+mod ime {
+    include!(concat!(env!("OUT_DIR"), "/ime.rs"));
+}
+#[cfg(all(not(test), not(winelib_target = "wow64")))]
+#[allow(
+    dead_code,
+    non_snake_case,
+    non_camel_case_types,
+    non_upper_case_globals,
+    clippy::upper_case_acronyms,
+    clippy::type_complexity
+)]
+mod tip {
+    include!(concat!(env!("OUT_DIR"), "/tip.rs"));
+}
+#[cfg(all(not(test), winelib_target = "wow64"))]
+const HWND_MESSAGE: w::HWND = winelib::wow64::Handle(-3isize as usize);
+#[cfg(all(not(test), not(winelib_target = "wow64")))]
+const HWND_MESSAGE: w::HWND = -3isize as w::HWND;
+
 #[cfg(not(test))]
-#[winelib::main(wow64)]
-fn main(wine: &winelib::Wow64) -> Result<(), String> {
-    let windows = windows::bind(wine);
-    let argv = wine
-        .with_arena(4096, |arena| unsafe {
-            assert_eq!(
-                windows.GetCurrentThreadId()?.value,
-                wine.current_thread_id()
-            );
-            let mut count = arena.alloc(0i32)?;
-            let command = windows.GetCommandLineW()?.value;
-            let argv = windows
-                .CommandLineToArgvW(command, count.as_mut_ptr32())?
-                .value;
-            assert!(!argv.is_null() && *count > 1 && *count < 128);
-            let mut arguments = Vec::new();
-            for i in 1..*count {
-                let text = *argv.as_ptr().add(i as usize);
-                let n = windows.lstrlenW(text)?.value as usize;
-                arguments.push(
-                    String::from_utf16(std::slice::from_raw_parts(text.as_ptr(), n)).unwrap(),
-                );
-            }
-            assert!(windows
-                .LocalFree(winelib::Ptr32::from_addr(argv.addr()))?
-                .value
-                .is_null());
-            Ok(arguments)
-        })
-        .map_err(|e| e.to_string())?;
-    assert_eq!(argv[0], "--serve");
-    assert_eq!(argv[1], r"Z:\app\i386-windows\ime_companion.dll");
-    let api = unsafe { guest::Engine::load_resident(wine, &argv[1]) }.map_err(|e| e.to_string())?;
-    let signature = unsafe { api.ime_abi_v1() }
-        .map_err(|e| e.to_string())?
-        .value;
-    assert_eq!(signature, 0x494d012008184c28);
-    eprintln!(
-        "ime-heap: exports prepare={} stats={}",
-        api.has_ime_prepare_heap_v1(),
-        api.has_ime_heap_stats_v1()
-    );
-    eprintln!(
-        "ELF64 upstream tid={} signature={signature:#x} args={}",
-        wine.current_thread_id(),
-        argv.len()
-    );
-    let engine = loader::Companion { api, wine };
-    if let Ok(which) = std::env::var("LAB_PROBE") {
-        probe::fixture(&engine, which != "qq", which == "multiline")?;
-    } else {
-        host::run(
-            &argv.iter().map(String::as_str).collect::<Vec<_>>(),
-            &engine,
-        )?;
+#[winelib::main]
+fn main() -> Result<(), String> {
+    if unsafe { w::GetCurrentThreadId() } != winelib::startup_thread_id() {
+        return Err("unexpected Wine thread".into());
     }
-    engine.api.close().map_err(|e| e.to_string())?;
-    eprintln!("ELF64 finished: resident binding retired");
+    let args = startup::arguments()?;
+    #[cfg(tsf_controls)]
+    if args.len() == 2 && args[1] == "--check-tsf" {
+        return tsf::controls::run();
+    }
+    host::run(args)?;
+    eprintln!("ELF64 finished: all Wine workers joined");
     Ok(())
 }

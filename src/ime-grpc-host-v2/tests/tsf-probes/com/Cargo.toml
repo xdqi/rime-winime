@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "com-probe"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+winelib = { path = "../../../target/winelib-rs/winelib", features = ["wow64"] }
+
+[build-dependencies]
+winelib-bindgen = { path = "../../../target/winelib-rs/winelib-bindgen" }

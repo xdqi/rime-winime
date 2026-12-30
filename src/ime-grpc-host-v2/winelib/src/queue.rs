@@ -1,6 +1,6 @@
 //! Bounded FIFO between the Linux reactor and the Wine entry thread.
-use crate::abi;
-use crate::{receive::Owned, win_model::KeyEvent};
+use crate::win_model::{Context, KeyEvent};
+use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::oneshot;
 
@@ -24,10 +24,19 @@ pub enum Reply {
         request_release: bool,
     },
     Flag(bool),
-    Snapshot(Owned),
+    Context(Context),
+    Commit(Option<String>),
 }
 
-pub type Outcome = Result<Reply, i32>;
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    UnknownSession,
+    Failed,
+    Terminal,
+    Unacked,
+    Rejected,
+}
+pub type Outcome = Result<Reply, Error>;
 
 #[derive(Debug)]
 pub struct Delivery {
@@ -39,7 +48,7 @@ impl Delivery {
     // Synchronous with constructing the RPC response; no further await point.
     pub fn accept(self) -> Outcome {
         if let Some(received) = self.received {
-            received.send(()).map_err(|_| abi::TERMINAL)?;
+            received.send(()).map_err(|_| Error::Terminal)?;
         }
         self.outcome
     }
@@ -83,20 +92,48 @@ impl Queue {
     }
 }
 
-// No Send bound: the closure can borrow a thread-affine companion. Dropping
+// No Send bound: the closure can borrow a thread-affine engine. Dropping
 // the receiver on failure also disconnects every queued reply channel.
 pub fn drive(
     jobs: mpsc::Receiver<Job>,
     mut execute: impl FnMut(Command, &dyn Fn() -> bool) -> Outcome,
-) -> Result<(), i32> {
+) -> Result<(), Error> {
+    // A canceled read may have already drained an IME. Retain that text
+    // until an RPC actually takes delivery, or the session is destroyed.
+    let mut retry = HashMap::new();
     for Job { command, reply } in jobs {
         if reply.is_closed() && !matches!(command, Command::Close(_)) {
             continue;
         }
-        let outcome = execute(command, &|| !reply.is_closed());
+        let outcome = match command {
+            Command::Commit(id) if retry.contains_key(&id) => Ok(Reply::Commit(retry.remove(&id))),
+            Command::Key(id, _) | Command::Select(id, _) if retry.contains_key(&id) => {
+                Err(Error::Unacked)
+            }
+            Command::Close(id) => {
+                retry.remove(&id);
+                execute(command, &|| true)
+            }
+            _ => execute(command, &|| !reply.is_closed()),
+        };
+        if let (Command::Commit(id), Ok(Reply::Commit(Some(text)))) = (command, &outcome) {
+            let copy = text.clone();
+            let (received, receipt) = oneshot::channel();
+            if reply
+                .send(Delivery {
+                    outcome,
+                    received: Some(received),
+                })
+                .is_err()
+                || receipt.blocking_recv().is_err()
+            {
+                retry.insert(id, copy);
+            }
+            continue;
+        }
         if let Ok(Reply::Opened(id)) = outcome {
             // A successful send can still be discarded before tonic polls the
-            // waiter. Only Open needs a receipt; do not wait for a network ACK.
+            // waiter. Do not wait for a network ACK.
             let (received, receipt) = oneshot::channel();
             if reply
                 .send(Delivery {
@@ -110,13 +147,13 @@ pub fn drive(
             }
             continue;
         }
-        let fatal = matches!(outcome, Err(abi::TERMINAL | abi::BUSY | abi::INVALID));
+        let fatal = matches!(outcome, Err(Error::Terminal));
         let _ = reply.send(Delivery {
             outcome,
             received: None,
         });
         if fatal {
-            return Err(abi::TERMINAL);
+            return Err(Error::Terminal);
         }
     }
     Ok(())

@@ -13,13 +13,13 @@ Run one configured IME per host process. Use a dedicated Wine prefix and endpoin
 | Component | Role |
 |---|---|
 | [rime-remote](src/rime-remote/) | Production C++ librime plugin and [gRPC client](src/rime-remote/src/client/grpc_client.cc). |
-| [ime-grpc-host-v2](src/ime-grpc-host-v2/) | Default Linux host: [Winelib and a matching Windows companion](docs/SETUP_AND_USAGE.md#1-build-the-linux-host). The Windows EXE is an explicit fallback; native librime is a test backend. |
+| [ime-grpc-host-v2](src/ime-grpc-host-v2/) | Default Linux host: [direct Winelib (native x64 or WoW64)](docs/SETUP_AND_USAGE.md#1-build-the-linux-host). The Windows EXE is an explicit fallback; native librime is a test backend. |
 | [grpc-contract-v2](src/grpc-contract-v2/proto/rime_service.proto) | The six RPCs and shared messages for `rime.service.v2`. |
 | [Winelib listeners](docs/SETUP_AND_USAGE.md#direct-vsock-listener) | Direct Linux VSOCK, TCP or both on one IME instance. No guest relay. |
 
 ### Windows IME examples
 
-Match the host binary to the IME bitness. Versions and validation scope differ by engine; the entries below are not a cross-platform test matrix.
+Match the package to the IME bitness. The [direct host](src/ime-grpc-host-v2/winelib/README.md) has a narrower compatibility scope than the Windows EXE; use the EXE for WeType and Google compatibility mode. Versions and validation scope differ by engine; the entries below are not a cross-platform test matrix.
 
 | IME | Version | Host | Setup |
 |---|---|---|---|
@@ -34,7 +34,7 @@ Match the host binary to the IME bitness. Versions and validation scope differ b
 
 ### Prerequisites
 
-- Rust 1.94+, GNU Make and the [pinned cargo-winelib CLI](docs/SETUP_AND_USAGE.md#1-build-the-linux-host) with `i686-pc-windows-gnu` and/or `x86_64-pc-windows-gnu` targets
+- Rust 1.94+, GNU Make and the [pinned winelib-rs sources](docs/SETUP_AND_USAGE.md#1-build-the-linux-host); Windows Rust targets are for the standalone EXE and controls
 - CMake ≥ 3.16, C++17 compiler
 - gRPC C++ and Protobuf
 - librime (≥ 1.9)
@@ -43,10 +43,10 @@ Match the host binary to the IME bitness. Versions and validation scope differ b
 ### Build
 
 ```bash
-# After preparing the pinned CLI and Cargo caches in the setup guide:
+# After exporting WINELIB_RS and preparing the Cargo caches in the setup guide:
 cd src/ime-grpc-host-v2
 make                 # x64: target/host64/ (Sogou 16.3 or 16.11)
-# make BITS=32       # x86: target/host32/ (QQ Pinyin or Sogou 10.5b)
+# make BITS=32       # WoW64: target/host32/ (PE32 IME, new WoW64 prefix)
 
 # Rime plugin
 cd ../rime-remote

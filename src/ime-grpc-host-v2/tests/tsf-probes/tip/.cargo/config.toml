@@ -1,0 +1,2 @@
+[env]
+WINELIB_TARGET = "wow64"

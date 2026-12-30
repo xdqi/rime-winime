@@ -1,6 +1,6 @@
 //! Deterministic admission and cancellation tests without a Wine runtime.
-use crate::abi;
 use crate::proto::rime_service_v2::{rime_service_server::RimeService, *};
+use crate::queue::Error;
 use crate::queue::{drive, AdmissionError, Command, Queue, Reply, CAPACITY};
 use crate::service::Service;
 use tonic::{Code, Request};
@@ -28,7 +28,7 @@ fn cancelled_jobs_preserve_fifo_and_admitted_close() {
             assert!(!accept());
         }
         if matches!(command, Command::Context(_)) {
-            Err(abi::UNKNOWN_SESSION)
+            Err(Error::UnknownSession)
         } else {
             Ok(Reply::Flag(true))
         }
@@ -44,7 +44,7 @@ fn cancelled_jobs_preserve_fifo_and_admitted_close() {
     );
     assert_eq!(
         after.blocking_recv().unwrap().accept(),
-        Err(abi::UNKNOWN_SESSION)
+        Err(Error::UnknownSession)
     );
 }
 
@@ -64,16 +64,19 @@ fn unpublished_open_is_closed_and_fatal_error_disconnects_peers() {
                 Ok(Reply::Opened(3))
             }
             Command::Close(3) => Ok(Reply::Flag(true)),
-            Command::Commit(2) => Err(abi::TERMINAL),
+            Command::Commit(2) => Err(Error::Terminal),
             _ => panic!("dispatched after failure"),
         }
     });
-    assert_eq!(result, Err(abi::TERMINAL));
+    assert_eq!(result, Err(Error::Terminal));
     assert_eq!(
         calls,
         [Command::Open, Command::Close(3), Command::Commit(2)]
     );
-    assert_eq!(failed.blocking_recv().unwrap().accept(), Err(abi::TERMINAL));
+    assert_eq!(
+        failed.blocking_recv().unwrap().accept(),
+        Err(Error::Terminal)
+    );
     assert!(pending.blocking_recv().is_err());
 }
 
@@ -154,7 +157,7 @@ async fn invalid_sessions_keep_v2_defaults_without_id_aliases() {
                     | Command::Commit(0)
                     | Command::Context(0)
             ));
-            Err(abi::UNKNOWN_SESSION)
+            Err(Error::UnknownSession)
         })
     });
     let session_id = "18446744073709551617".to_string();
@@ -247,5 +250,76 @@ async fn key_reply_forwards_the_owner_release_decision() {
     assert!(!reply.session_expired);
     assert!(reply.accepted && reply.request_release);
     queue.close();
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn cancelled_commit_delivery_retains_text_until_received() {
+    let (queue, jobs) = Queue::new();
+    let worker = std::thread::spawn(move || {
+        let mut reads = 0;
+        drive(jobs, |command, _| {
+            assert_eq!(command, Command::Commit(7));
+            reads += 1;
+            Ok(Reply::Commit((reads == 1).then(|| "你好".to_owned())))
+        })
+        .unwrap();
+        reads
+    });
+    // Lose the response after the native engine has handed over the text.
+    drop(
+        queue
+            .submit(Command::Commit(7))
+            .unwrap()
+            .blocking_recv()
+            .unwrap(),
+    );
+    let call = |command| {
+        queue
+            .submit(command)
+            .unwrap()
+            .blocking_recv()
+            .unwrap()
+            .accept()
+    };
+    assert_eq!(
+        call(Command::Key(7, Default::default())),
+        Err(Error::Unacked)
+    );
+    assert_eq!(call(Command::Select(7, 0)), Err(Error::Unacked));
+    assert_eq!(
+        call(Command::Commit(7)),
+        Ok(Reply::Commit(Some("你好".to_owned())))
+    );
+    assert_eq!(call(Command::Commit(7)), Ok(Reply::Commit(None)));
+    queue.close();
+    assert_eq!(worker.join().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn rejected_reads_and_startup_errors_are_distinct() {
+    let (queue, jobs) = Queue::new();
+    let service = Service::new(queue);
+    let worker = std::thread::spawn(move || {
+        drive(jobs, |cmd, _| {
+            Err(match cmd {
+                Command::Open => Error::Failed,
+                Command::Context(_) => Error::Rejected,
+                _ => unreachable!(),
+            })
+        })
+    });
+    let open = service
+        .open_session(Request::new(Default::default()))
+        .await
+        .unwrap_err();
+    let read = service
+        .get_context(Request::new(Default::default()))
+        .await
+        .unwrap_err();
+    assert_eq!(open.code(), Code::Internal);
+    assert_eq!(read.code(), Code::Internal);
+    assert_ne!(open.message(), read.message());
+    drop(service);
     worker.join().unwrap().unwrap();
 }

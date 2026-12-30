@@ -1,20 +1,33 @@
-# WoW64 snapshot experiment
+# Direct Linux IME host
 
-This branch captures a fixture program, not a replacement for the normal Linux bundles. Use the same-bitness build on `main` for deployment. Do not use `make` on this branch to package a host. No existing prefix or service is required or should be reused.
+Run `make prepare` from the parent directory before invoking Cargo, including for metadata and formatting. Follow the [build guide](../../../docs/SETUP_AND_USAGE.md#1-build-the-linux-host) for required inputs. The [preparation script](../scripts/prepare-winelib) uses an unmodified archive of winelib-rs `67f970ff8c7ccde6b18594d9066dd3fea90fdd4c`, including upstream COM projections. It does not modify the checkout. Preserve the stamp and generated source together in the ignored host `target/winelib-rs` directory, independent of `CARGO_TARGET_DIR`. If inputs change, inspect and move the old directory aside. Do not mix CLI, bindings, runtime or launcher versions.
 
-From the host directory with the matching `cargo-winelib` CLI (9d73a7b), a private absolute `CARGO_TARGET_DIR`, matching Wine Staging 12.0-rc3 tools and cached dependencies:
+| Make target | Rust host / PE view | Required files beside `ime-host` |
+|---|---|---|
+| `make` | ELF64 / x86_64 native | `ime_winelib.exe` script and `ime_winelib.exe.so` |
+| `make BITS=32` | ELF64 / i386 via WoW64 mixed | `i386-windows/ime_winelib.exe`, `i386-windows/winelib_bridge.dll`, `x86_64-unix/winelib_bridge.so` and `.winelib-files` |
+
+The PE32 bridge dispatches generated Win32 calls and COM slots, not project-specific IME commands. Native calls use the PE32+ ABI. Both share [TSF](src/tsf/mod.rs), [IMM](src/imm/mod.rs), [session ownership](src/engine.rs) and the Linux RPC path. No `ime_companion.dll`, v1 snapshots or `--serve DLL` argument. The old [snapshot control](../winelib-control/README.md) is an independent workspace. `make exe` builds a different, TCP-only host.
+
+## Verification
+
+From the parent directory after preparation, with locked dependencies cached:
 
 ```sh
-cargo build --frozen --release --target i686-pc-windows-gnu --manifest-path companion/Cargo.toml
-cargo winelib build --frozen --release --target wow64 --manifest-path winelib/Cargo.toml \
-    --dll "${CARGO_TARGET_DIR:?}/i686-pc-windows-gnu/release/ime_companion.dll"
-cargo test --frozen --manifest-path winelib/Cargo.toml
+for target in x86_64 wow64; do
+  WINELIB_TARGET=$target cargo clippy --manifest-path winelib/Cargo.toml --frozen --all-targets -- -D warnings || exit 1
+  WINELIB_TARGET=$target cargo test --manifest-path winelib/Cargo.toml --frozen --lib || exit 1
+done
 ```
 
-Only run with trusted PE32 fixtures inside an isolated, disk-backed `WINEARCH=wow64` prefix, private clipboard, no display or external routes and no i386 Unix Wine libraries. Mount the generated `app` directory read-only at `/app`, set `WINEDLLPATH=/app` and use `wine /app/i386-windows/ime_winelib.exe --serve 'Z:\app\i386-windows\ime_companion.dll'` with matching IME arguments. The path and v1 signature are fixture assertions; the heap exports are optional. `LAB_PROBE` must be unset for RPC. Only for matching test images, `LAB_PROBE=qq` and `LAB_PROBE=sg` run the QQ 6.6 IMM and Sogou 16.11 TSF probes; `LAB_PROBE=multiline` adds the x86-specific Sogou phrase. The probe assumes that the prefix contains only the preverified sample. The launcher uses `panic=abort`.
+The unit tests exercise owned policy and transport, not live Win32 calls. For real input use an offline disposable prefix, a private desktop and clipboard, and an isolated listener. Check `ime-host` startup, the owner's mapped modules and IME width, candidate text, release requests, commits, session separation, TERM and private Wine server exit. Validate both registered activation and `--tip-dll` without registration. A missing DLL must fail before listening.
 
-For the optional [heap-routing trial](../../../docs/SETUP_AND_USAGE.md#experimental-winelib-heap-routing), supply the trusted `MIMALLOC_SRC` and add `--features heap-routing` to the PE build before packaging. Use `--ime-heap off` and `--ime-heap 40` in separate RPC runs with the same DLL. Compare the `started` and `drained` counters; the delta is process-wide, not a live allocation count. `auto` stays native. The direct fixture probe bypasses RPC startup and does not prepare the heap.
+For [standalone TSF controls](src/tsf/controls.rs), build with `IME_TSF_CONTROLS=1 make` or `IME_TSF_CONTROLS=1 make BITS=32`. Run the resulting `ime-host --check-tsf` in an isolated headless Wine prefix and require both `TSF controls: PASS` and exit zero. This uses Wine COM, a real document manager, and scripted sinks and candidate lists, not a vendor TIP or RPC server. It checks asynchronous editing and cancellation, ACP and composition views, property values, event order, language-bar enumeration and native selection without keyboard replay. Keep the test bundles separate. Rebuild **without** `IME_TSF_CONTROLS` before real-IME tests or packaging. The [independent probes](../tests/tsf-probes/) are separate applications.
 
-The PE32 callback lends a snapshot to the original Wine thread. Validate guest extents before widening addresses, copy directly to the owned model and acknowledge only after the copy. Do not pass an ELF64 pointer through the guest cookie, retry a failed dispatch, or let any view escape. The 4,096-row guard and fixed startup arena are experiment limits.
+## Direct TSF scope
 
-Baseline `ede93f5`, Debian 13.8 x86_64, Rust 1.94.1, MinGW-w64 GCC 14-win32, frozen release builds with cached inputs, no ntsync. Both PE32 fixtures passed librime 1.13.1 selection, Space and Backspace continuation. The direct probes retained rejected commits across sessions. The stock x86 Sogou headless multiline test returned an empty commit with both decoders; a separate EDIT focus control delivered the full 73 bytes. No sustained memory, other Wine version or heap-routing qualification.
+Use a CLSID and optionally an absolute Windows DLL path. Use `--tsf-ui-less` for the Sogou fixture. Both targets share a UTF-16 document with native ACP and adapted TSF interfaces. The session STA pumps queued edits, routes document and profile events and hosts language-bar items without displaying them. Profile discovery is optional; the host does not install a language profile. For Sogou, Wine handles text-edit subscriptions. Local notifications for other clients provide a read cookie and selection status, not a full text/property update record.
+
+[Selection](src/tsf/selection.rs) checks document focus and page identity. Where available, native behavior receives an absolute index and the host verifies the highlight before finalizing. Otherwise it uses verified keyboard navigation and Space. It does not retry by keyboard after a native call. The existing WeType keyboard exception is not a compatibility claim.
+
+Do not assume TIP name discovery, provider-specific compatibility factories, arbitrary TIP reuse, visible UI, language-bar sink notifications, embedded objects or experimental heap routing. Preserve IME-provided preedit spelling, including QQ syllable delimiters. This build does not convert existing prefixes or replace services.

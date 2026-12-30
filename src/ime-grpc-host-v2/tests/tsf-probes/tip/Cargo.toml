@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "tip-probe"
+version = "0.0.1"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# The Winelib entry exports main; the portable tests have their own target.
+test = false
+
+[dependencies]
+xkeysym = "0.2.1"
+winelib = { path = "../../../target/winelib-rs/winelib", features = ["wow64"] }
+
+[build-dependencies]
+winelib-bindgen = { path = "../../../target/winelib-rs/winelib-bindgen" }

@@ -1,8 +1,4 @@
-pub mod proto {
-    pub mod rime_service_v2 {
-        tonic::include_proto!("rime.service.v2");
-    }
-}
+use ime_grpc_host_v2::proto;
 
 use proto::rime_service_v2::KeyEvent;
 use proto::rime_service_v2::{

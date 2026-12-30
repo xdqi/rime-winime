@@ -1,0 +1,19 @@
+#!/bin/bash
+# Use the same unmodified upstream revision for the CLI and both ABI views.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+base=67f970ff8c7ccde6b18594d9066dd3fea90fdd4c
+src=${WINELIB_RS:?set WINELIB_RS to a local winelib-rs checkout}
+out=$PWD/target/winelib-rs
+if [[ ! -L $out && -f $out/.source && $(<"$out/.source") == "$base" ]]; then exit 0; fi
+if [[ -e $out || -L $out ]]; then
+    printf 'Unexpected or stale %s; inspect and move it aside before rebuilding.\n' "$out" >&2
+    exit 1
+fi
+mkdir -p target
+tmp=$(mktemp -d "$PWD/target/winelib-rs.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+git -C "$src" archive "$base" | tar -xf - -C "$tmp"
+printf '%s\n' "$base" > "$tmp/.source"
+mv -T "$tmp" "$out"
+trap - EXIT
