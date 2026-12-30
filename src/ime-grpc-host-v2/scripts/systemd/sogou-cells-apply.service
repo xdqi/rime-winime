@@ -1,0 +1,28 @@
+[Unit]
+Description=Import Sogou dictionaries in the running offline Wine session
+Requisite=ime64.service
+After=ime64.service
+JoinsNamespaceOf=ime64.service
+
+[Service]
+Type=oneshot
+User=ime
+Group=ime
+SupplementaryGroups=sogou-cells
+UMask=0077
+Environment=WINEPREFIX=/opt/ime/.wine64-16.11 WINEDEBUG=-all DISPLAY=
+Environment=XDG_RUNTIME_DIR=/run/ime XDG_CACHE_HOME=/run/ime/.cache
+Environment=PATH=/opt/wine-staging/bin:/usr/bin:/bin LANG=zh_CN.UTF-8 LOCPATH=/opt/ime-16.11/locale
+Environment=WINEDLLOVERRIDES=mscoree,mshtml,winemenubuilder.exe,winedbg.exe=d
+# This is the ime profile. Omit --computing for the ID 4 baseline.
+ExecStartPre=/usr/bin/python3 -I /usr/local/libexec/ime-host-stop.py /opt/ime-16.11/host64 --check /system.slice/ime64.service
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/sogou-cells.py apply /var/lib/sogou-cells /opt/ime-16.11/settings/SGTool.exe --computing
+TimeoutStartSec=60s
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/ime/.wine64-16.11 /run/ime
+# The importer may connect to the service's server but must not start its own.
+InaccessiblePaths=/mnt /media /run/user /opt/wine-staging/bin/wineserver -/usr/bin/wineserver -/usr/lib/wine/wineserver -/usr/lib/wine/wineserver64

@@ -1,0 +1,22 @@
+[Unit]
+Description=Check and archive full public Sogou dictionaries
+After=network-online.target
+Wants=network-online.target
+OnSuccess=sogou-cells-apply.service
+
+[Service]
+Type=oneshot
+User=sogou-cells
+Group=sogou-cells
+UMask=0027
+StateDirectory=sogou-cells
+StateDirectoryMode=0750
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/sogou-cells.py fetch /var/lib/sogou-cells
+TimeoutStartSec=55s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/opt/ime -/opt/ime-16.11 -/run/ime
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -42,6 +42,45 @@ wineserver -w
 
 Start the matching x64 host with the [TSF launch options](TSF_SOGOU_1611.md#构建和运行) in the new prefix. Run IPv4 probes as a different user in the same isolated network namespace: the service account's firewall rules reject even new loopback connections. No SGTool installation step, system TIP registration or Sogou service is required. The procedure copies files from an installed release; it does not establish that extracting selected files directly from the installer works.
 
+## Refresh offline cell dictionaries
+
+Unlike the settings UI below, a dictionary refresh uses the **running** Wine session. The [Linux helper](../src/ime-grpc-host-v2/scripts/sogou-cells.py) has two separate commands. It needs Python 3.11+ and the pinned external `SGTool.exe`, not the settings UI or an X server. This is opt-in; installing the host does not enable updates.
+
+- `fetch ARCHIVE` sends a fixed list of public IDs (4 and 15117) and zero versions to the official HTTPS catalog to request full snapshots, not patches. It never needs Wine or the user profile. It checks the download origin, compressed and decompressed sizes, vendor MD5, ID, release time and record structure. MD5 is a vendor consistency check, **not** a signature. The downloader and its archive must be trusted. Only distinct releases need a full download.
+- `apply ARCHIVE /absolute/path/to/SGTool.exe` selects **only ID 4** (network vocabulary). `--computing` also selects **15117** (computing vocabulary). The latter uses native `scdreg -add ... -s` for the first subscription. Only changed selections need `scdreg -update`. Omitting the option never unsubscribes an existing pack. The helper does not change the default profile, edit `env.ini`, send private notifications, manipulate engine memory or restart the host.
+
+### Example system units for the ime profile
+
+Review the [service templates](../src/ime-grpc-host-v2/scripts/systemd/) before installation. They target a dedicated `ime64.service` with the [documented account, Wine paths and PrivateTmp setting](SETUP_AND_USAGE.md#service-management), running **16.11 x64 TSF**, a matching Wine Staging installation with 32-bit support, and `zh_CN.UTF-8`. Check the runtime and settings manifests above, back up the prefix while stopped, then verify input on a disposable copy first. The ime profile uses `/opt/ime/.wine64-16.11`, `/opt/ime-16.11/host64` and an external, read-only `/opt/ime-16.11/settings/SGTool.exe`. Do not use the older `.wine64` prefix. The [ordered stop helper](../src/ime-grpc-host-v2/scripts/ime-host-stop.py) must already be installed: `ExecStartPre` uses its read-only `--check` mode to verify the running owner. For the private `LOCPATH`, provision `/opt/ime-16.11/locale/zh_CN.UTF-8` with `localedef --no-archive -i zh_CN -f UTF-8` in a new empty locale directory, or remove `LOCPATH` if the system already provides this locale. Use an initialized prefix with a normal profile under the account name, no profile symlinks and no concurrent GUI, installer or other dictionary updater. Keep the host's own network restrictions in place: isolating the importer does not isolate an already running host.
+
+The fetch service uses a separate unprivileged account and group. The importer gets group read access to the archive, **not** the reverse. `PrivateNetwork=yes` isolates the importer; `PrivateTmp=yes` and `JoinsNamespaceOf=ime64.service` make the existing Wine socket visible. Do not add a networked namespace to the importer or point it at a separate prefix. The helper checks for a loopback-only namespace and rechecks the live Wine socket and lock before native commands. The importer unit masks the server executables to prevent fallback startup. Verify these paths for the installed Wine build; a `WINESERVER` override alone was insufficient in the fixture. `Requisite=` does not start an inactive host. The prefix lock cooperates with the settings helper, not arbitrary writers: never run another dictionary writer concurrently. The `ime` example explicitly enables 15117; remove `--computing` before installation for the shared baseline.
+
+Example installation after qualifying the actual paths and accounts (systemd 257, system manager, from the repository root):
+
+```bash
+s=src/ime-grpc-host-v2/scripts
+# Once, if not already provisioned. Do not reuse an unrelated account.
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin sogou-cells
+sudo install -D -o root -g root -m 0644 "$s/sogou-cells.py" /usr/local/libexec/sogou-cells.py
+sudo install -o root -g root -m 0644 "$s"/systemd/sogou-cells-* /etc/systemd/system/
+sudo systemd-analyze verify ime64.service sogou-cells-{fetch,apply}.service sogou-cells-fetch.timer
+sudo systemctl daemon-reload
+# Starting fetch also queues a live import on success. Test on an isolated system first.
+sudo systemctl start sogou-cells-fetch.service
+sudo journalctl -u sogou-cells-fetch.service -u sogou-cells-apply.service -n 30
+sudo systemctl enable --now sogou-cells-fetch.timer
+```
+
+The persistent timer checks at 21:00 Asia/Shanghai and can catch up after downtime. An unchanged successful check also queues the importer so a missed activation can catch up. If the host was down, start `sogou-cells-apply.service` separately after it is ready. A matching receipt and installed files skip Wine. Check both units, not just the timer. Disabling `sogou-cells-fetch.timer` stops future scheduled checks; it does not remove an installed dictionary.
+
+### History and recovery
+
+`/var/lib/sogou-cells/` retains one directory per ID/version/SHA-256 with the full `.scel` and `metadata.json` (UTC retrieval time, catalog ID, header version, record count, size and checksums). `checks.jsonl` records successful per-ID checks, including unchanged ones. `current.json` is replaced only after both IDs verify. There is no automatic pruning; monitor disk space. Do not commit or redistribute the archive. The prefix-local `.sogou-cells.json` is a separate import receipt, not a server version or a guarantee of candidate order.
+
+On an import error, do not force a restart or copy indexes over live mappings. Inspect the journal. A failed or interrupted native operation leaves `drive_c/.sogou-cells-pending/` and blocks automatic retry. `before/` contains pre-import copies of selected files that existed; `ready` lists their profile-relative paths, including any previously absent files. Without `ready` the snapshot may be incomplete. This is not a transaction over all native writes. Disable the timer, stop the host **in order** in a maintenance window, back up the failed state, and recover on a separate copy using the last known good prefix and receipt. Preserve newer personal data. Only move the pending directory aside after reconciling the profile and verifying input. Never clear the marker blindly. A different, unmanaged existing SCEL needs manual reconciliation, not a forced overwrite.
+
+Run `python3 -I -B src/ime-grpc-host-v2/tests/test_sogou_cells.py` for synthetic, offline script checks. For live verification use a disconnected disposable prefix. Keep `molinai` pending across the update and continue with `bai` (expect `茉莉奶白` on the tested release), or complete `niha` with `o` and Space (exactly one `你好`). Check the optional `quyansezhi` / `取颜色值` separately, then run the importer again and confirm it skips Wine. These checks do not establish Windows, Rime end-to-end or systemd deployment behavior.
+
 ## Change keys and punctuation
 
 1. Back up the prefix. Stop the service, prevent automatic restarts and make sure no Wine processes are running under the same account. Never share a writable dictionary with a live host. The helper does not manage the service. It refuses root, a detected wineserver for the same user, a second settings session on the same prefix, a runtime that already contains either settings file, or a manifest mismatch.

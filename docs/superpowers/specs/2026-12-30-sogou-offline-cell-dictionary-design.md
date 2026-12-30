@@ -1,0 +1,33 @@
+# Sogou 16.11 offline cell dictionary selection
+
+**Decision (2026-12-30):** Select only catalog ID 4 (网络流行新词) as the shared offline cell dictionary. This is a data selection decision, not a deployment or a change to the [verified runtime](../../TSF_SOGOU_1611_SLIM.md). It does not enable cloud requests or subscribe a user to additional dictionaries.
+
+## Scope and rationale
+
+The goal is to refresh general vocabulary without making an offline runtime dependent on a network service or a specific user's interests. Keep the original engine, system dictionaries, settings package and personal data separate. Do not commit vendor payloads, personal dictionaries, input samples from users, or per-user selection reports.
+
+- The verified ID 4 snapshot is version `1798548602` (2026-12-29 20:50:02 UTC+08:00), 191,875 bytes, 6,145 parsed records, SHA-256 `e0b502538ed62360c9da6356e4fc32eba6c0e8d248695f574584d05cbb155120`. The catalog download and the decompressed update payload agree byte-for-byte. The original compiler produces `sgim_hot_ext.bin` independently of ordinary subscriptions. This version improved selected offline first choices in the 16.11.0.6387 Wine TSF fixture.
+- Do not mirror all default update checks. ID 49111 is a six-keyword picture feature, and 49329 is an employee-name dictionary. Neither belongs in a general profile. `newest_celldict` is a separate add/delete resource; no genuine payload was verified. Renaming ID 4 is not a substitute.
+- Keep all 31 installation-wizard recommendations optional. Their observed version dates span 2010–2022. A dictionary can be relevant despite its age, but exact overlap is not proof of ranking improvement. Test additions separately against the ID 4 baseline. Do not derive shared defaults from personal data.
+
+## Acceptance and boundaries
+
+1. Verify the official release identity, version, file integrity and record count before staging. The shared selection must contain exactly ID 4. Keep failed or ambiguous releases out of the selection.
+2. In a disposable, disconnected prefix, rebuild from the original `scd/4.scel` with the stock SGTool. Confirm that the hot index is present, no ordinary cell index is introduced by ID 4, and the subscription list remains unchanged. Verify real TSF first choices for `asikalun` (阿斯卡纶), `molinaibai` (茉莉奶白) and the `nihao` (你好) control. Compare optional packs on separate copies, not in a running prefix.
+3. A later refresh must identify and validate the replacement snapshot. Distribution permissions, installation in an existing service and rollback require separate review. The fixture is not evidence of native Windows, Rime end-to-end or production deployment behavior.
+
+## Refresh and activation decision (2026-12-30)
+
+Check ID 4 and the optional ID 15117 (计算机词汇大全) daily at 21:00 Asia/Shanghai from a separate Linux downloader. Retain each distinct verified full SCEL release locally, with its ID, version, retrieval time, record count and digest for historical analysis. Record unchanged checks separately. Archiving an optional dictionary does not enable it for every profile.
+
+Prefer the stock `SGTool.exe --appid=scdreg -update` operation in the same disconnected Wine prefix and session as the running host. No routine host restart is required by the design. Brief use of the previous vocabulary during the transition is acceptable. Preserve the current composition and the user's visible selection; do not cancel, force a commit, or replay input. Do not implement private notification messages or edit timestamps to simulate an import.
+
+In disposable full-install Wine 12.0-rc3 x64 TSF trials, the native rebuild made new terms visible in the existing session. Copying identical indexes, even together with the observed SCEL and INI files, did not. Updating during `niha` allowed a single `你好` commit after `o` and Space. A visible `阿斯卡伦` remained selectable, while typing `bai` after a pending `molinai` produced `茉莉奶白`. These observations do not prove zero latency or safe concurrent writes. Do not treat the earlier 04:00 restart proposal as a required update step.
+
+## Import boundary and qualification (2026-12-30)
+
+Use separate downloader and importer accounts. Publish a manifest of validated full releases; the importer reads it without network access. Keep SGTool in the external settings package and use native registration only for a missing optional subscription. Share the host's private Wine socket directory, not a second prefix. Reject an absent live server, an unmanaged conflicting file or a downgrade. On native failure, preserve pre-import material and block automatic retries. Blind restoration of files in a live prefix could conflict with native writes and would not republish the old mappings.
+
+The reason for sharing the session is observable: the 16.11 V3 resource table changed from 1 to 2 for the hot resource alone or for both the hot and ordinary resources, according to the native import. A file-only control with byte-identical indexes changed neither. In two trials the next input, not the intervening context reads, coincided with reopening the hot index. This is evidence, not a contract for polling frequency. The helper does not access the table.
+
+At `e5dd11e` plus local changes, Debian x86_64, Wine Staging 12.0-rc3, cached x64 Winelib TSF with heap off, a disconnected, headless slim fixture and the stock external x86 tool passed first import, repeated no-op, same-release rebuild and active-spelling checks. The optional profile produced `取颜色值` and `移入规约` where the baseline produced `去颜色值` and `一如归乐`. A pre-existing public ID 15118 remained subscribed and byte-identical. A separate network namespace with the same Wine socket also worked. Masking the wineserver executable in the importer sandbox allowed a live import and prevented starting a missing server. The `WINESERVER` environment override alone did not prevent startup. Keep that mask in the service and check that the active session is unchanged before each native command. Only publish the pending marker after preparation; recheck ownership and contents before replacing managed SCELs. The prefix lock cannot exclude an unrelated native writer. A modified synthetic older payload was not accepted by the native compiler: a zero return code with a missing or stale hot index was caught, the retry was blocked and `nihao` plus Space still committed `你好` in the stale-index trial. This is **not** an upgrade between two genuine releases. Qualify that transition, the actual service units, ordered offline recovery and the target host before deployment. Windows and Rime end-to-end remain outside this evidence.
