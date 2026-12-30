@@ -66,7 +66,11 @@ fn main(wine: &winelib::Wow64) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .value;
     assert_eq!(signature, 0x494d012008184c28);
-    assert!(api.has_ime_key_v1() && !api.has_ime_heap_stats_v1() && !api.has_ime_prepare_heap_v1());
+    eprintln!(
+        "ime-heap: exports prepare={} stats={}",
+        api.has_ime_prepare_heap_v1(),
+        api.has_ime_heap_stats_v1()
+    );
     eprintln!(
         "ELF64 upstream tid={} signature={signature:#x} args={}",
         wine.current_thread_id(),

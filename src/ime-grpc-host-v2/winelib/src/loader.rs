@@ -33,11 +33,26 @@ pub enum Startup<'a> {
 }
 
 impl Companion<'_> {
-    pub unsafe fn prepare_heap(&self, _: u32) -> Option<i32> {
-        None
+    pub unsafe fn prepare_heap(&self, cutoff: u32) -> Option<i32> {
+        match unsafe { self.api.ime_prepare_heap_v1(cutoff) } {
+            Ok(value) => value.map(|r| r.value),
+            Err(e) => {
+                eprintln!("heap prepare: {e} ({:?})", e.execution());
+                Some(a::TERMINAL)
+            }
+        }
     }
-    pub fn heap_stats(&self) -> Option<u64> {
-        None
+    pub fn report_heap(&self, stage: &str) -> Result<(), String> {
+        let stats = unsafe { self.api.ime_heap_stats_v1() }
+            .map_err(|e| format!("heap stats: {e} ({:?})", e.execution()))?;
+        if let Some(stats) = stats {
+            eprintln!(
+                "ime-heap: stage={stage} routed={} allocation-fallbacks={}",
+                stats.value >> 32,
+                stats.value as u32
+            );
+        }
+        Ok(())
     }
     pub unsafe fn start(&self, startup: Startup<'_>, visible: bool) -> i32 {
         self.wine

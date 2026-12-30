@@ -142,6 +142,7 @@ pub fn run(argv: &[&str], engine: &Companion) -> Result<(), String> {
         .ime_heap
         .prepare(|cutoff| unsafe { engine.prepare_heap(cutoff) })
         .and_then(|()| args.start(engine))
+        .and_then(|()| engine.report_heap("started"))
     {
         drop(bind);
         let _ = reactor.join();
@@ -155,15 +156,7 @@ pub fn run(argv: &[&str], engine: &Companion) -> Result<(), String> {
     let transport = reactor.join();
     // A terminal companion must never be reentered, even to stop it.
     result.map_err(|code| format!("companion dispatch terminated: {code}"))?;
-    if let Some(counters) = engine.heap_stats() {
-        if counters != 0 {
-            eprintln!(
-                "ime-heap: routed={} allocation-fallbacks={}",
-                counters >> 32,
-                counters as u32
-            );
-        }
-    }
+    engine.report_heap("drained")?;
     stop(engine)?;
     transport.map_err(|_| "RPC reactor panicked".to_string())?
 }
