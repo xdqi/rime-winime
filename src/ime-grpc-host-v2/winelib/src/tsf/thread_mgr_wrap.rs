@@ -226,9 +226,23 @@ impl com::ITfKeystrokeMgr_Impl for ComThreadMgr {
     route!(TestKeyUp, OnTestKeyUp);
     route!(KeyDown, OnKeyDown);
     route!(KeyUp, OnKeyUp);
+    // The Japanese TIP withdraws its key sink if registration fails. Let
+    // the real STA manager own and validate the preserved keys.
+    unsafe fn PreserveKey(
+        &self,
+        tid: u32,
+        id: *const GUID,
+        key: *const Preserved,
+        description: *const u16,
+        len: u32,
+    ) -> i32 {
+        w::ITfKeystrokeMgr_PreserveKey(self.state.inner_ks.as_raw(), tid, id, key, description, len)
+    }
+    unsafe fn UnpreserveKey(&self, id: *const GUID, key: *const Preserved) -> i32 {
+        w::ITfKeystrokeMgr_UnpreserveKey(self.state.inner_ks.as_raw(), id, key)
+    }
     unused! {
         GetPreservedKey(Obj,*const Preserved,*mut GUID); IsPreservedKey(*const GUID,*const Preserved,*mut i32);
-        PreserveKey(u32,*const GUID,*const Preserved,*const u16,u32); UnpreserveKey(*const GUID,*const Preserved);
         SetPreservedKeyDescription(*const GUID,*const u16,u32); GetPreservedKeyDescription(*const GUID,Out);
         SimulatePreservedKey(Obj,*const GUID,*mut i32);
     }

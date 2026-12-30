@@ -20,6 +20,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use w::com::{self, Interface};
 use w::TF_PRESERVEDKEY as Preserved;
+pub(crate) const WETYPE: u128 = 0x86598fb9_66a2_463e_b9c2_aeb906d477ad;
+const GOOGLE_JA: u128 = 0xd5a86fd5_5308_47ea_ad16_9c4eb160ec3c;
 const SOGOU: u128 = 0xe7ea138e_69f8_11d7_a6ea_00065b844310;
 const UNKNOWN: u128 = 0x00000000_0000_0000_c000_000000000046;
 
@@ -53,6 +55,8 @@ macro_rules! unused {
 pub(crate) mod controls;
 mod editor;
 mod events;
+#[cfg(winelib_target = "x86_64")]
+mod factories;
 mod langbar;
 mod paste;
 mod profile;
@@ -136,6 +140,8 @@ pub(crate) struct Session {
     profile: Option<profile::Profile>,
     activation: Option<ui_less::Activation>,
     tip: Option<com::ITfTextInputProcessor>,
+    #[cfg(winelib_target = "x86_64")]
+    _factories: Option<factories::Factories>,
     native: Option<(com::ITfDocumentMgr, com::ITfContext)>,
     focused: bool,
     reusable: bool,
@@ -148,7 +154,18 @@ pub(crate) struct Session {
     _apartment: Apartment,
 }
 impl Session {
-    pub(crate) fn open(clsid: u128, ui_less: bool, dll: Option<&str>) -> Result<Self, String> {
+    pub(crate) fn open(
+        clsid: u128,
+        ui_less: bool,
+        dll: Option<&str>,
+        wine_compat: bool,
+    ) -> Result<Self, String> {
+        if wine_compat && (!cfg!(winelib_target = "x86_64") || !matches!(clsid, WETYPE | GOOGLE_JA))
+        {
+            return Err(
+                "--tsf-wine-compat requires native x64 WeType or Google Japanese Input".into(),
+            );
+        }
         unsafe {
             let hr = w::CoInitializeEx(ptr::null_mut(), 2);
             if hr < 0 {
@@ -174,36 +191,28 @@ impl Session {
                 .cast()
                 .and_then(|m| ui_less::Activation::start(m, ui_less))
                 .map_err(|hr| format!("activate manager: {hr:#x}"))?;
-            let profile = profile::Profile::discover(clsid);
+            let profile = profile::Profile::discover(clsid, !wine_compat)
+                .or_else(|| profile::Profile::fallback(clsid).filter(|_| wine_compat));
             if let Some(selected) = &profile {
                 let _ = profile::category_atom(value(&selected.record().catid));
             }
-            let paste = paste::Target::open()?;
-            let tip = load_tip(clsid, dll)?;
-            let client = activation.client;
-            let hr = if ui_less {
-                let ex = tip
-                    .cast::<com::ITfTextInputProcessorEx>()
-                    .map_err(|hr| format!("TIP extension: {hr:#x}"))?;
-                w::ITfTextInputProcessorEx_ActivateEx(
-                    ex.as_raw(),
-                    host.as_raw(),
-                    client,
-                    thread_mgr_wrap::UI_ONLY,
-                )
-            } else {
-                w::ITfTextInputProcessor_Activate(tip.as_raw(), host.as_raw(), client)
-            };
-            ok(hr).map_err(|hr| format!("activate TIP: {hr:#x}"))?;
-            if let Some(selected) = &profile {
-                host.state.observers.profile(selected, true);
+            #[cfg(winelib_target = "x86_64")]
+            if wine_compat {
+                langbar::system_menu::install(&host.state.langbar)
+                    .map_err(|hr| format!("TSF system menu: {hr:#x}"))?;
             }
-            let editor = editor::Editor::new(host.state.ui.activity.clone(), clsid);
+            let paste = paste::Target::open()?;
+            // Install the teardown guard before calling into the TIP. Even a
+            // failed ActivateEx can leave subscriptions on the manager.
+            let client = activation.client;
+            let editor = editor::Editor::new(host.state.ui.activity.clone(), clsid, wine_compat);
             let mut session = Self {
                 host,
-                profile,
+                profile: None,
                 activation: Some(activation),
-                tip: Some(tip),
+                tip: None,
+                #[cfg(winelib_target = "x86_64")]
+                _factories: None,
                 native: None,
                 focused: false,
                 // Same narrow UI-less profile as win_tsf::tip_policy::reusable_sta.
@@ -216,8 +225,33 @@ impl Session {
                 pending: None,
                 _apartment: apartment,
             };
+            let tip = load_tip(clsid, dll)?;
+            #[cfg(winelib_target = "x86_64")]
+            if wine_compat {
+                session._factories = Some(factories::Factories::attach(clsid, &session.host)?);
+            }
+            const TF_TMAE_COMLESS: u32 = 8;
+            let mut flags = if ui_less { thread_mgr_wrap::UI_ONLY } else { 0 };
+            if wine_compat && dll.is_some() {
+                flags |= TF_TMAE_COMLESS;
+            }
+            let manager = session.host.as_raw();
+            let hr = if flags != 0 {
+                let ex = tip
+                    .cast::<com::ITfTextInputProcessorEx>()
+                    .map_err(|hr| format!("TIP extension: {hr:#x}"))?;
+                w::ITfTextInputProcessorEx_ActivateEx(ex.as_raw(), manager, client, flags)
+            } else {
+                w::ITfTextInputProcessor_Activate(tip.as_raw(), manager, client)
+            };
+            ok(hr).map_err(|hr| format!("activate TIP: {hr:#x}"))?;
+            session.tip = Some(tip);
+            session.profile = profile;
+            if let Some(selected) = &session.profile {
+                session.host.state.observers.profile(selected, true);
+            }
             session
-                .attach(client)
+                .attach(client, wine_compat)
                 .map_err(|hr| format!("attach TSF document: {hr:#x}"))?;
             if !session.host.state.has_sink() {
                 return Err("TIP did not register a key sink".into());
@@ -237,7 +271,7 @@ impl Session {
             self.editor.drain();
         }
     }
-    unsafe fn attach(&mut self, client: u32) -> com::Result<()> {
+    unsafe fn attach(&mut self, client: u32, compat: bool) -> com::Result<()> {
         let doc = self.manager().CreateDocumentMgr()?;
         let mut cookie = mem::new(0u32).map_err(|_| OOM)?;
         let ctx = com::ITfContext::from_raw(output(|out| {
@@ -255,7 +289,7 @@ impl Session {
                 &mut *cookie,
             )
         })?)?;
-        profile::keyboard(self.manager(), &ctx, client);
+        profile::keyboard(self.manager(), &ctx, client, compat);
         ok(w::ITfDocumentMgr_Push(doc.as_raw(), ctx.as_raw()))?;
         let target = self.editor.context(ctx.as_raw());
         self.native = Some((doc, ctx));
@@ -268,6 +302,9 @@ impl Session {
             .document(self.editor.document(), target, true);
         self.manager().SetFocus(Some(&self.document()?))?;
         self.focused = true;
+        if compat {
+            profile::focused(self.manager(), client, self.host.state.tip)?;
+        }
         self.pump_edits();
         if self.focused_document() {
             Ok(())
@@ -571,11 +608,15 @@ impl Session {
         };
         self.paste = Some(target);
         self.host.state.recycled.set(true);
-        self.editor = editor::Editor::new(self.host.state.ui.activity.clone(), self.host.state.tip);
+        self.editor = editor::Editor::new(
+            self.host.state.ui.activity.clone(),
+            self.host.state.tip,
+            false,
+        );
         self.pages = Default::default();
         self.readiness = Some(readiness::Readiness::default());
         let client = self.activation.as_ref().unwrap().client;
-        (unsafe { self.attach(client).is_ok() })
+        (unsafe { self.attach(client, false).is_ok() })
             && self.host.state.has_sink()
             && self.host.state.ui.is_empty()
             && !self.editor.is_composing()
@@ -600,7 +641,6 @@ impl Drop for Session {
             if !self.editor.balanced() {
                 // A misbehaving TIP can retain a raw callback beyond deactivation.
                 // Do not free the backing tables underneath those references.
-                eprintln!("TSF retained document references after deactivation");
                 self.editor.defer_release();
             }
         }

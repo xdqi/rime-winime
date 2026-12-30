@@ -82,6 +82,7 @@ pub(super) struct Editor {
     hwnd: Cell<Window>,
     properties: extra::Properties,
     store: store::Store,
+    native_edits: bool,
     edit_observers: events::Observers,
     native: Cell<Obj>,
     subscriptions: delegate::Subscriptions,
@@ -105,7 +106,7 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub(super) fn new(activity: Rc<readiness::Activity>, tip: u128) -> Rc<Self> {
+    pub(super) fn new(activity: Rc<readiness::Activity>, tip: u128, wine_compat: bool) -> Rc<Self> {
         let tables = shared_face(context::tables());
         let delegates = Rc::new(context_api::tables());
         Rc::new_cyclic(|owner| {
@@ -115,6 +116,7 @@ impl Editor {
                 native: Cell::default(),
                 activity,
                 owner: tip,
+                native_edits: tip == SOGOU || (wine_compat && tip == GOOGLE_JA),
                 hwnd: Cell::default(),
                 properties: Default::default(),
                 edit_observers: Default::default(),
@@ -195,6 +197,8 @@ impl Editor {
     }
 
     pub(super) fn defer_release(self: &Rc<Self>) {
+        let ranges = self.live.borrow().iter().filter(|o| o.id == RANGE).count();
+        eprintln!("TSF retained document references after deactivation (ranges={ranges})");
         self.detached.set(Some(self.clone()));
     }
 

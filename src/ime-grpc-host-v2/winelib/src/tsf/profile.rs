@@ -3,7 +3,7 @@
 use super::*;
 
 const PROFILES: u128 = 0x33c53a50_f456_4884_b049_85fd643ecfed;
-const CATEGORY_MGR: u128 = 0xa4b544a1_438d_4b41_9325_869523e2d6c7;
+pub(super) const CATEGORY_MGR: u128 = 0xa4b544a1_438d_4b41_9325_869523e2d6c7;
 const KEYBOARD: u128 = 0x34745c63_b2f0_4784_8b67_5e12c8701a31;
 const EMPTY: u128 = 0xd7487dbf_804e_41c5_894d_ad96fd4eea13;
 const DISABLED: u128 = 0x71a5b253_1951_466b_9fbc_9c8808fa84f2;
@@ -28,7 +28,17 @@ impl Profile {
             fActive: 1,
         }
     }
-    pub unsafe fn discover(tip: u128) -> Option<Self> {
+    // The two qualified installations can omit LanguageProfile under Wine.
+    // These are local activation notifications, not system registrations.
+    pub fn fallback(tip: u128) -> Option<Self> {
+        let (lang, id) = match tip {
+            GOOGLE_JA => (0x0411, 0x773eb24e_ca1d_4b1b_b420_fa985bb0b80d),
+            WETYPE => (0x0804, 0x607fdf85_fcc8_4dbd_a365_41296f980c9c),
+            _ => return None,
+        };
+        Some(Self { tip, lang, id })
+    }
+    pub unsafe fn discover(tip: u128, activate: bool) -> Option<Self> {
         let profiles = create::<com::ITfInputProcessorProfiles>(PROFILES).ok()?;
         let p = profiles.as_raw();
         let cls = mem::new(guid(tip)).ok()?;
@@ -61,6 +71,11 @@ impl Profile {
             *got = 0;
             let hr = w::IEnumTfLanguageProfiles_Next(iter.as_raw(), 1, &mut *row, &mut *got);
             if hr == 1 && *got == 0 {
+                // Wine activates a second TIP on its inner manager. Never do
+                // that behind the factory adapter or before it is installed.
+                if !activate {
+                    return found;
+                }
                 let profile: Self = found?;
                 *id = guid(profile.id);
                 ok(w::ITfInputProcessorProfiles_ActivateLanguageProfile(
@@ -145,24 +160,55 @@ unsafe fn initialize(
     ))
 }
 
-pub(super) unsafe fn keyboard(manager: &com::ITfThreadMgrEx, ctx: &com::ITfContext, client: u32) {
+// Apply the TIP-specific thread mode after SetFocus, not while creating
+// the context. Never replace the global conversion mode to open Japanese.
+pub(super) unsafe fn focused(
+    manager: &com::ITfThreadMgrEx,
+    client: u32,
+    tip: u128,
+) -> com::Result<()> {
+    let thread = manager.cast::<com::ITfCompartmentMgr>()?;
+    if tip == GOOGLE_JA {
+        // TF_CONVERSIONMODE_NATIVE | FULLSHAPE | ROMAN
+        initialize(&thread, client, CONVERSION, 0x19, true)?;
+        initialize(&thread, client, OPEN, 1, true)?;
+    } else if tip == WETYPE {
+        for (key, value) in KEYBOARD_DEFAULTS {
+            initialize(&thread, client, key, value, true)?;
+        }
+    }
+    Ok(())
+}
+
+const KEYBOARD_DEFAULTS: [(u128, i32); 5] = [
+    (DISABLED, 0),
+    (OPEN, 1),
+    (INPUT, 1),
+    (CONVERSION, 1),
+    (SENTENCE, 0),
+];
+
+pub(super) unsafe fn keyboard(
+    manager: &com::ITfThreadMgrEx,
+    ctx: &com::ITfContext,
+    client: u32,
+    compat: bool,
+) {
     let context = ctx.cast::<com::ITfCompartmentMgr>().ok();
     let global = output(|out| w::ITfThreadMgrEx_GetGlobalCompartment(manager.as_raw(), out))
         .and_then(|p| com::ITfCompartmentMgr::from_raw(p))
         .ok();
-    let thread = manager.cast::<com::ITfCompartmentMgr>().ok();
+    let thread = if compat {
+        None
+    } else {
+        manager.cast::<com::ITfCompartmentMgr>().ok()
+    };
     if let Some(m) = &context {
         let _ = initialize(m, client, EMPTY, 0, true);
     }
     for (mgr, own) in [(context, true), (global, false), (thread, false)] {
         if let Some(mgr) = mgr {
-            for (key, value) in [
-                (DISABLED, 0),
-                (OPEN, 1),
-                (INPUT, 1),
-                (CONVERSION, 1),
-                (SENTENCE, 0),
-            ] {
+            for (key, value) in KEYBOARD_DEFAULTS {
                 // A partial Wine implementation can reject individual compartments.
                 let _ = initialize(&mgr, client, key, value, own);
             }

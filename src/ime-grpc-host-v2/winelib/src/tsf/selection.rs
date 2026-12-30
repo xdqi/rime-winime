@@ -1,7 +1,6 @@
 //! Choose exactly one confirmation route before mutating the TIP.
 use super::*;
 use com::ITfCandidateListUIElementBehavior as Behavior;
-const WETYPE: u128 = 0x86598fb9_66a2_463e_b9c2_aeb906d477ad;
 
 impl Session {
     pub fn select(&mut self, index: u32) -> Result<bool, String> {

@@ -344,6 +344,53 @@ async fn japanese_conversion_replaces_the_same_composition() {
     client.close(&id).await;
 }
 
+// Close the last document before reopening: the worker must be able to
+// activate the same TIP again without a process restart or a second client.
+#[tokio::test]
+#[ignore = "requires an isolated WeType 3.0.5 TSF host"]
+async fn wetype_reopens_after_last_close() {
+    let mut client = Client::connect().await;
+    for _ in 0..3 {
+        let id = client.open().await;
+        let empty = client.context(&id).await;
+        assert!(empty.menu.is_none() && empty.composition.is_none());
+        assert!(client.commit(&id).await.is_empty());
+        client.type_word(&id, "shijie").await;
+        assert_eq!(client.menu(&id).await.candidates[0].text, "世界");
+        client.key(&id, key::space).await;
+        assert_eq!(client.commit(&id).await, "世界");
+        assert!(client.commit(&id).await.is_empty());
+        client.close(&id).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated Google Japanese Input 3.35 TSF host"]
+async fn japanese_reopens_after_last_close() {
+    let mut client = Client::connect().await;
+    for _ in 0..3 {
+        let id = client.open().await;
+        let empty = client.context(&id).await;
+        assert!(empty.menu.is_none() && empty.composition.is_none());
+        assert!(client.commit(&id).await.is_empty());
+        client.type_word(&id, "nihonn").await;
+        assert_eq!(
+            client.context(&id).await.composition.unwrap().preedit,
+            "にほん"
+        );
+        client.key(&id, key::space).await;
+        assert_eq!(
+            client.context(&id).await.composition.unwrap().preedit,
+            "日本"
+        );
+        assert!(client.commit(&id).await.is_empty());
+        client.key(&id, key::Return).await;
+        assert_eq!(client.commit(&id).await, "日本");
+        assert!(client.commit(&id).await.is_empty());
+        client.close(&id).await;
+    }
+}
+
 // Check the visible page and its preedit in one reply. This fixture has nine
 // entries on each of the first two pages, not the whole native list.
 fn japanese_page(context: &RimeContextProto, number: i32, highlight: usize) -> &MenuProto {

@@ -94,7 +94,7 @@ pub(super) unsafe fn check() -> com::Result<()> {
     let host = builder.build()?;
     let activation = ui_less::Activation::start(host.cast()?, true)?;
     let client = activation.client;
-    let editor = editor::Editor::new(host.state.ui.activity.clone(), 1);
+    let editor = editor::Editor::new(host.state.ui.activity.clone(), 1, false);
     let doc = editor.document();
     let ctx = editor.context_face();
     let mut session = Session {
@@ -102,6 +102,8 @@ pub(super) unsafe fn check() -> com::Result<()> {
         profile: None,
         activation: Some(activation),
         tip: None,
+        #[cfg(winelib_target = "x86_64")]
+        _factories: None,
         native: None,
         focused: false,
         reusable: false,
@@ -115,8 +117,26 @@ pub(super) unsafe fn check() -> com::Result<()> {
     };
     let monitor = Monitor::default().into_com()?;
     bar(&session.host, monitor.cast()?)?;
+    #[cfg(winelib_target = "x86_64")]
+    langbar::system_menu::check(&session.host)?;
     let keys = session.manager().cast::<com::ITfKeystrokeMgr>()?;
     keys.AdviseKeyEventSink(client, Some(&monitor.cast()?), true)?;
+    let id = mem::new(guid(ITEM)).map_err(|_| OOM)?;
+    let key = mem::new(Preserved {
+        uVKey: 0x7b,   // VK_F12
+        uModifiers: 2, // TF_MOD_CONTROL
+    })
+    .map_err(|_| OOM)?;
+    let name = mem::wstr("test").map_err(|_| OOM)?;
+    ok(w::ITfKeystrokeMgr_PreserveKey(
+        keys.as_raw(),
+        client,
+        &*id,
+        &*key,
+        name.as_ptr(),
+        4,
+    ))?;
+    ok(w::ITfKeystrokeMgr_UnpreserveKey(keys.as_raw(), &*id, &*key))?;
     let source = session.manager().cast::<com::ITfSource>()?;
     let mut cookie = mem::new(0u32).map_err(|_| OOM)?;
     let iid = mem::new(com::ITfThreadMgrEventSink::IID).map_err(|_| OOM)?;
@@ -126,7 +146,7 @@ pub(super) unsafe fn check() -> com::Result<()> {
         monitor.as_raw(),
         &mut *cookie,
     ))?;
-    session.attach(client)?;
+    session.attach(client, false)?;
     behavior::exercise(&mut session)?;
     assert_eq!(monitor.keys.get(), 0);
     assert!(session.detach_document());

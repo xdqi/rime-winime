@@ -18,6 +18,7 @@ fn main() {
         .compile_protos(&[format!("{proto}/rime_service.proto")], &[proto])
         .expect("compile the v2 RPC contract");
     println!("cargo:rerun-if-changed=src/imm");
+    let native = winelib_bindgen::configure().0 != "wow64";
     let mut b = winelib_bindgen::builder();
     imm::system(&mut b);
     let mut tip = winelib_bindgen::builder();
@@ -97,6 +98,8 @@ fn main() {
         &[
             "AdviseKeyEventSink",
             "UnadviseKeyEventSink",
+            "PreserveKey",
+            "UnpreserveKey",
             "GetForeground",
             "TestKeyDown",
             "TestKeyUp",
@@ -148,7 +151,12 @@ fn main() {
     .com_interface(
         "msctf.h",
         "ITfContext",
-        check(&["RequestEditSession", "GetStart", "GetProperty"]),
+        check(&[
+            "RequestEditSession",
+            "GetStart",
+            "GetProperty",
+            "GetSelection",
+        ]),
         true,
     )
     .com_interface(
@@ -316,8 +324,12 @@ fn main() {
     .com_interface(
         "ctfutb.h",
         "ITfLangBarItem",
-        &["GetInfo", "GetStatus"],
-        controls,
+        if controls && native {
+            &["GetInfo", "GetStatus", "GetTooltipString", "Show"]
+        } else {
+            &["GetInfo", "GetStatus"]
+        },
+        controls || native,
     )
     .com_interface("ctfutb.h", "IEnumTfLangBarItems", check(&["Next"]), true)
     .com_interface("msctf.h", "ITfClientId", &["GetClientId"], true)
@@ -406,18 +418,39 @@ fn main() {
         ("ITfCandidateListUIElement", "GetSelection"),
         ("ITfCandidateListUIElement", "GetCurrentPage"),
     ]);
+    if controls || native {
+        b.filters(["SysAllocStringLen"])
+            .com_implement(&["ITfLangBarItem"]);
+    }
     if controls {
-        b.filters(["SysAllocStringLen"]).com_implement(&[
+        b.com_implement(&[
             "ITextStoreACPSink",
             "ITfEditSession",
             "ITfTextEditSink",
             "ITfThreadMgrEventSink",
             "ITfKeyEventSink",
-            "ITfLangBarItem",
             "ITfCandidateListUIElementBehavior",
         ]);
     }
-    if winelib_bindgen::configure().0 != "wow64" {
+    if native {
+        b.com_interface(
+            "ctfutb.h",
+            "ITfSystemLangBarItem",
+            check(&["SetTooltipString"]),
+            true,
+        )
+        .com_interface("ctfutb.h", "ITfSystemLangBarItemSink", &[], false)
+        .com_implement(&["ITfSystemLangBarItem"]);
+        // Only native x64 has the qualified Wine TIP factory adapter.
+        b.filters([
+            "GetCurrentProcess",
+            "GetModuleHandleExW",
+            "FreeLibrary",
+            "GetProcAddress",
+            "K32GetModuleInformation",
+            "ImageDirectoryEntryToData",
+            "VirtualProtect",
+        ]);
         b.write();
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         imm::library().output(out.join("ime.rs")).write();

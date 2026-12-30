@@ -19,7 +19,7 @@ Run one configured IME per host process. Use a dedicated Wine prefix and endpoin
 
 ### Windows IME examples
 
-Match the package to the IME bitness. The [direct host](src/ime-grpc-host-v2/winelib/README.md) has a narrower compatibility scope than the Windows EXE; use the EXE for WeType and Google compatibility mode. Versions and validation scope differ by engine; the entries below are not a cross-platform test matrix.
+Match the package to the IME bitness. Both the [direct host](src/ime-grpc-host-v2/winelib/README.md) and the Windows EXE offer [opt-in x64 Wine compatibility](docs/TSF_WINE_COMPAT.md) for WeType and Google Japanese Input. Check the session and lifetime limits before using either engine. Versions and validation scope differ by engine; the entries below are not a cross-platform test matrix.
 
 | IME | Version | Host | Setup |
 |---|---|---|---|

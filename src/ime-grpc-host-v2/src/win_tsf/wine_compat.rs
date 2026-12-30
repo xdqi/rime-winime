@@ -5,7 +5,8 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::{size_of, transmute};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+mod imports;
+use imports::Imports;
 
 use windows::core::{s, w, Interface, GUID, HRESULT, PCSTR};
 use windows::Win32::Foundation::{
@@ -16,7 +17,7 @@ use windows::Win32::System::Diagnostics::Debug::{
     ImageDirectoryEntryToData, IMAGE_DIRECTORY_ENTRY_IAT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Memory::{VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE_READWRITE};
+use windows::Win32::System::Memory::{VirtualProtect, PAGE_PROTECTION_FLAGS};
 use windows::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::TextServices::{
@@ -78,15 +79,6 @@ unsafe extern "system" fn wetype_lookup(module: HMODULE, name: PCSTR) -> FARPROC
     GetProcAddress(module, name)
 }
 
-// The DLL image is shared across STAs. Keep a loader reference and restore
-// the bindings only after the last TIP on this image has been deactivated.
-struct Imports {
-    module: usize,
-    users: usize,
-    slots: Vec<(usize, usize, usize)>,
-}
-static ACTIVE: Mutex<Vec<Imports>> = Mutex::new(Vec::new());
-
 pub(super) struct Factories {
     module: usize,
 }
@@ -118,20 +110,10 @@ impl Factories {
         GetModuleHandleExW(0, name, &mut module)
             .map_err(|e| format!("TIP module {name:?}: {e}"))?;
         let key = module.0 as usize;
-        let mut active = ACTIVE.lock().unwrap();
-        if let Some(entry) = active.iter_mut().find(|e| e.module == key) {
-            entry.users += 1;
-        } else {
-            match Imports::bind(module, clsid) {
-                Ok(entry) => active.push(entry),
-                Err(e) => {
-                    drop(active);
-                    let _ = FreeLibrary(module);
-                    return Err(e);
-                }
-            }
+        if let Err(e) = Imports::acquire(key, clsid == WETYPE) {
+            let _ = FreeLibrary(module);
+            return Err(e);
         }
-        drop(active);
         LANGUAGE_BAR.with(|slot| slot.replace(Some(bar)));
         Ok(Self { module: key })
     }
@@ -140,134 +122,66 @@ impl Factories {
 impl Drop for Factories {
     fn drop(&mut self) {
         LANGUAGE_BAR.with(|slot| slot.take());
-        let mut active = ACTIVE.lock().unwrap();
-        if let Some(i) = active.iter().position(|e| e.module == self.module) {
-            active[i].users -= 1;
-            if active[i].users == 0 {
-                active.swap_remove(i).restore();
-            }
-        }
-        drop(active);
+        Imports::release(self.module);
         unsafe {
             let _ = FreeLibrary(HMODULE(self.module as *mut c_void));
         }
     }
 }
 
-impl Imports {
-    // Called only for a loaded, referenced x64 TIP, serialized under ACTIVE.
-    unsafe fn bind(module: HMODULE, clsid: GUID) -> Result<Self, String> {
-        let msctf = GetModuleHandleW(w!("msctf.dll")).map_err(|e| e.to_string())?;
-        let kernel = GetModuleHandleW(w!("kernel32.dll")).map_err(|e| e.to_string())?;
-        let mut info = MODULEINFO::default();
-        K32GetModuleInformation(
-            GetCurrentProcess(),
-            module,
-            &mut info,
-            size_of::<MODULEINFO>() as u32,
-        )
-        .ok()
-        .map_err(|e| e.to_string())?;
-        let mut bytes = 0;
-        let table =
-            ImageDirectoryEntryToData(module.0, BOOLEAN(1), IMAGE_DIRECTORY_ENTRY_IAT, &mut bytes)
-                as usize;
-        let end = table
-            .checked_add(bytes as usize)
-            .ok_or("invalid TIP import size")?;
-        let base = module.0 as usize;
-        if table < base
-            || end - base > info.SizeOfImage as usize
-            || !table.is_multiple_of(size_of::<usize>())
-            || bytes == 0
-            || !bytes.is_multiple_of(8)
-        {
-            return Err("invalid TIP import directory".into());
-        }
-        let mut entry = Self {
-            module: base,
-            users: 1,
-            slots: Vec::new(),
-        };
-        let imports = if clsid == WETYPE {
-            MSCTF.store(msctf.0 as usize, Ordering::Release);
-            vec![(
-                GetProcAddress(kernel, s!("GetProcAddress")),
-                wetype_lookup as *const (),
-            )]
-        } else {
-            vec![
-                (
-                    GetProcAddress(msctf, s!("TF_CreateCategoryMgr")),
-                    category as *const (),
-                ),
-                (
-                    GetProcAddress(msctf, s!("TF_CreateLangBarItemMgr")),
-                    language_bar as *const (),
-                ),
-            ]
-        };
-        for (original, host) in imports {
-            let original = original.ok_or("TSF import unavailable")? as usize;
-            let mut found = (table..end)
-                .step_by(size_of::<usize>())
-                .filter(|&addr| (addr as *const usize).read() == original);
-            let slot = found
-                .next()
-                .ok_or("TIP does not import the expected factory or resolver")?;
-            if found.next().is_some() {
-                return Err("ambiguous TIP factory binding".into());
-            }
-            entry.slots.push((slot, original, host as usize));
-        }
-        for &(slot, original, host) in &entry.slots {
-            if let Err(e) = Self::replace(slot, original, host) {
-                entry.restore();
-                return Err(e);
-            }
-        }
-        Ok(entry)
-    }
+unsafe fn protect(slot: usize, flags: u32) -> Result<u32, String> {
+    let mut old = PAGE_PROTECTION_FLAGS::default();
+    VirtualProtect(
+        slot as *const c_void,
+        size_of::<usize>(),
+        PAGE_PROTECTION_FLAGS(flags),
+        &mut old,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(old.0)
+}
 
-    // Only ever change pointer-sized, validated import data, not code pages.
-    unsafe fn replace(slot: usize, from: usize, to: usize) -> Result<(), String> {
-        let ptr = slot as *mut usize;
-        let mut protection = PAGE_PROTECTION_FLAGS::default();
-        VirtualProtect(
-            ptr.cast(),
-            size_of::<usize>(),
-            PAGE_READWRITE,
-            &mut protection,
-        )
-        .map_err(|e| e.to_string())?;
-        let result = AtomicUsize::from_ptr(ptr).compare_exchange(
-            from,
-            to,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-        VirtualProtect(
-            ptr.cast(),
-            size_of::<usize>(),
-            protection,
-            &mut PAGE_PROTECTION_FLAGS::default(),
-        )
-        .map_err(|e| e.to_string())?;
-        result
-            .map(|_| ())
-            .map_err(|_| "TIP import changed during binding".into())
-    }
+unsafe fn import_directory(module: usize) -> Result<(usize, usize, usize), String> {
+    let module = HMODULE(module as *mut c_void);
+    let mut info = MODULEINFO::default();
+    K32GetModuleInformation(
+        GetCurrentProcess(),
+        module,
+        &mut info,
+        size_of::<MODULEINFO>() as u32,
+    )
+    .ok()
+    .map_err(|e| e.to_string())?;
+    let mut bytes = 0;
+    let table =
+        ImageDirectoryEntryToData(module.0, BOOLEAN(1), IMAGE_DIRECTORY_ENTRY_IAT, &mut bytes)
+            as usize;
+    Ok((table, bytes as usize, info.SizeOfImage as usize))
+}
 
-    fn restore(&self) {
-        for &(slot, original, host) in self.slots.iter().rev() {
-            // A failed partial installation may not have changed every slot.
-            unsafe {
-                if AtomicUsize::from_ptr(slot as *mut usize).load(Ordering::Acquire) == host {
-                    if let Err(e) = Self::replace(slot, host, original) {
-                        tracing::error!("could not release TSF factory binding: {e}");
-                    }
-                }
-            }
-        }
-    }
+unsafe fn factory_imports(wetype: bool) -> Result<Vec<(Option<usize>, usize)>, String> {
+    let msctf = GetModuleHandleW(w!("msctf.dll")).map_err(|e| e.to_string())?;
+    let kernel = GetModuleHandleW(w!("kernel32.dll")).map_err(|e| e.to_string())?;
+    let imports = if wetype {
+        MSCTF.store(msctf.0 as usize, Ordering::Release);
+        vec![(
+            GetProcAddress(kernel, s!("GetProcAddress")),
+            wetype_lookup as *const (),
+        )]
+    } else {
+        vec![
+            (
+                GetProcAddress(msctf, s!("TF_CreateCategoryMgr")),
+                category as *const (),
+            ),
+            (
+                GetProcAddress(msctf, s!("TF_CreateLangBarItemMgr")),
+                language_bar as *const (),
+            ),
+        ]
+    };
+    Ok(imports
+        .into_iter()
+        .map(|(from, to)| (from.map(|f| f as usize), to as usize))
+        .collect())
 }

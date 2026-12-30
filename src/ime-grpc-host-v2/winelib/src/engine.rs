@@ -24,6 +24,7 @@ pub enum Config {
     Tsf {
         clsid: u128,
         ui_less: bool,
+        wine_compat: bool,
         dll: Option<String>,
     },
 }
@@ -39,8 +40,9 @@ impl Session {
             Config::Tsf {
                 clsid,
                 ui_less,
+                wine_compat,
                 dll,
-            } => tsf::Session::open(clsid, ui_less, dll.as_deref())
+            } => tsf::Session::open(clsid, ui_less, dll.as_deref(), wine_compat)
                 .map(Box::new)
                 .map(Self::Tsf),
         }
@@ -170,8 +172,22 @@ pub struct Engine {
 impl Engine {
     pub fn start(config: Config) -> Result<Self, String> {
         // Validate actual IME initialization before allowing the reactor to bind.
-        let _desktop = DESKTOP.lock().unwrap();
-        let first = Worker::start(config.clone())?;
+        let first = {
+            let _desktop = DESKTOP.lock().unwrap();
+            Worker::start(config.clone())?
+        };
+        if matches!(
+            &config,
+            Config::Tsf {
+                clsid: tsf::WETYPE,
+                wine_compat: true,
+                ..
+            }
+        ) {
+            // Let the first STA pump while WeType's external engine starts.
+            // This grace is not a readiness signal or a per-session wait.
+            std::thread::sleep(Duration::from_secs(2));
+        }
         Ok(Self {
             config,
             initial: Some(first),

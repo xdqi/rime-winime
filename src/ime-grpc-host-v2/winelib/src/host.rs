@@ -44,6 +44,7 @@ struct Args {
     tip_dll: Option<String>,
     #[arg(long, env = "GRPC_TSF_UI_LESS")]
     tsf_ui_less: bool,
+    /// Enable the native x64 Wine factories for WeType or Google Japanese Input.
     #[arg(long, env = "GRPC_TSF_WINE_COMPAT")]
     tsf_wine_compat: bool,
     #[arg(long, env = "GRPC_SHOW_WINDOW")]
@@ -52,8 +53,8 @@ struct Args {
 
 impl Args {
     fn config(&self) -> Result<Config, String> {
-        if self.show_window || self.tsf_wine_compat || self.tip_name.is_some() {
-            return Err("direct host requires explicit paths or a registered CLSID; visible UI, name lookup and Wine compatibility factories are not enabled".into());
+        if self.show_window || self.tip_name.is_some() {
+            return Err("direct host requires explicit paths or a registered CLSID; visible UI and name lookup are not enabled".into());
         }
         let absolute = |s: &str| {
             if s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
@@ -66,6 +67,7 @@ impl Args {
             }
         };
         match self.ime_type {
+            Backend::Imm if self.tsf_wine_compat => Err("--tsf-wine-compat requires TSF".into()),
             Backend::Imm => Ok(Config::Imm(absolute(&self.ime_path)?)),
             Backend::Tsf => {
                 let raw = self.tip_clsid.as_deref().ok_or("--tip-clsid is required")?;
@@ -78,6 +80,7 @@ impl Args {
                 Ok(Config::Tsf {
                     clsid,
                     ui_less: self.tsf_ui_less,
+                    wine_compat: self.tsf_wine_compat,
                     dll: self.tip_dll.as_deref().map(absolute).transpose()?,
                 })
             }

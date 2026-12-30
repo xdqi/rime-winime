@@ -167,11 +167,10 @@ macro_rules! delegates {
             use super::*;
             #[winelib::callback]
             unsafe fn advise(this: Obj, iid: *const GUID, sink: Obj, cookie: *mut u32) -> i32 {
-                // Sogou 16.11 retains one selection range per synthetic
-                // OnEndEdit. Preserve its native ITfSource subscription, as
-                // the Windows adapter does, rather than synthesizing a second
-                // edit stream. Layout events still belong to this editor.
-                if $owner(this).owner != SOGOU {
+                // Sogou and Google Japanese retain extra selection ranges
+                // on synthetic OnEndEdit. Keep their native subscription;
+                // layout notifications still belong to this editor.
+                if !$owner(this).native_edits {
                     if let Some(hr) = $owner(this).edit_observers.advise(true, iid, sink, cookie) {
                         return hr;
                     }

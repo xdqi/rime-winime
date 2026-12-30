@@ -151,12 +151,24 @@ impl Client {
     }
 }
 impl com::ITfTextEditSink_Impl for Client {
-    unsafe fn OnEndEdit(&self, ctx: Obj, _: u32, record: Obj) -> i32 {
+    unsafe fn OnEndEdit(&self, ctx: Obj, ec: u32, record: Obj) -> i32 {
         let mut selected = mem::new(0i32).unwrap();
         if ctx == self.context
             && w::ITfEditRecord_GetSelectionStatus(record, &mut *selected) == 0
             && *selected != 0
         {
+            // GetSelection transfers one owned range, independent of an
+            // extra AddRef the caller may make during its read grant.
+            let mut sel = mem::new(w::TF_SELECTION::default()).unwrap();
+            let mut count = mem::new(0u32).unwrap();
+            let hr = w::ITfContext_GetSelection(ctx, ec, u32::MAX, 1, &mut *sel, &mut *count);
+            if hr != 0 || *count != 1 || unpack(sel.range).is_null() {
+                return NOT_IMPL;
+            }
+            let range = unpack(sel.range);
+            assert_eq!(w::IUnknown_AddRef(range), 2);
+            assert_eq!(w::IUnknown_Release(range), 1);
+            assert_eq!(w::IUnknown_Release(range), 0);
             self.end_edits.set(self.end_edits.get() + 1);
         }
         0
@@ -192,13 +204,13 @@ pub(crate) fn run() -> Result<(), String> {
         check().map_err(|hr| format!("TSF editor control failed: {hr:#x}"))?;
         manager::check().map_err(|hr| format!("TSF manager control failed: {hr:#x}"))?;
     }
-    eprintln!("TSF controls: PASS async=1 cancelled=1 utf16=3 notifications=2 composition=1 native_view=1 property=42 events=6 langbar=1 behavior=5 replay=0");
+    eprintln!("TSF controls: PASS async=1 cancelled=1 utf16=3 notifications=2 composition=1 native_view=1 property=42 selection=1 events=6 langbar=1 preserved=1 behavior=5 replay=0");
     Ok(())
 }
 unsafe fn check() -> com::Result<()> {
     ok(w::CoInitializeEx(ptr::null_mut(), 2))?;
     let _apartment = Apartment;
-    let editor = editor::Editor::new(Default::default(), 1);
+    let editor = editor::Editor::new(Default::default(), 1, false);
     let host = Host {
         state: TsfHostState::new(create(CLSID_TM)?, 1)?,
         subscriptions: Default::default(),

@@ -24,7 +24,7 @@
 
 ### Windows IME DLL
 
-For the Windows EXE, follow the engine-specific instructions for [Sogou 16.11](TSF_SOGOU_1611.md) or [WeType and Google Japanese Input](TSF_WINE_COMPAT.md). A TIP does not require an IMM entry point. The DLL examples below are for **IMM**:
+For TSF, follow the engine-specific instructions for [Sogou 16.11](TSF_SOGOU_1611.md) or [WeType and Google Japanese Input](TSF_WINE_COMPAT.md). Only the latter two use the opt-in x64 Wine compatibility mode. A TIP does not require an IMM entry point. The DLL examples below are for **IMM**:
 
 | IME | Version | Arch | Installer |
 |---|---|---|---|
@@ -264,7 +264,7 @@ exec /path/to/host64/ime-host \
 | `--tip-name` | `GRPC_TIP_NAME` | unset | Windows EXE only: TSF display name substring |
 | `--tip-dll` | `GRPC_TIP_DLL` | unset | Direct: trusted absolute Windows DLL path with CLSID; EXE: also accepts a filename |
 | `--tsf-ui-less` | `GRPC_TSF_UI_LESS` | `false` | Require UI-less TSF activation and host UI elements |
-| `--tsf-wine-compat` | `GRPC_TSF_WINE_COMPAT` | `false` | Windows EXE only: opt in to the documented x64 Wine compatibility path for WeType or Google Japanese Input |
+| `--tsf-wine-compat` | `GRPC_TSF_WINE_COMPAT` | `false` | Native x64 Winelib or Windows EXE: opt in to [Wine compatibility for WeType or Google Japanese Input](TSF_WINE_COMPAT.md); separate from `--tsf-ui-less` |
 | `--ime-path` | `GRPC_IME_PATH` | `C:\Windows\system32\SogouPY.ime` | Path to `.ime` DLL (Wine path) |
 | `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Windows EXE only: show the host window on a private desktop. [Headless x64 Wine TSF](TSF_SOGOU_1611.md#multiline-input) can receive pastes without this flag. |
 | `--session-timeout-sec` | `GRPC_SESSION_TIMEOUT_SEC` | `600` | EXE only, parsed but unused. Explicitly destroy sessions; TSF permits 32 open sessions. |

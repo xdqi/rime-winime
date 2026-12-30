@@ -2,11 +2,11 @@
 
 实测 x64 Wine Staging 12.0-rc3、微信输入法 3.0.5.10、Google Japanese Input 3.35.6350.0。使用独立 Wine 前缀、隔离显示和仅 loopback 的网络环境。宿主默认隐藏，测试不需要前台 EDIT。
 
-`--tsf-wine-compat` 是本项目 Windows 服务端的启动参数（环境变量 `GRPC_TSF_WINE_COMPAT=true`），不是 Wine 的设置。只用于上述两款 TIP，默认关闭。`--tsf-ui-less` 是另一个独立参数，表示由应用接管候选 UI。搜狗 16.11 仍按 [原启动方式](TSF_SOGOU_1611.md) 运行，不开启兼容模式。
+`--tsf-wine-compat` (`GRPC_TSF_WINE_COMPAT=true`) is an opt-in host option, not a Wine setting. It is available in the native x64 Winelib bundle and the x64 Windows EXE. The direct host rejects IMM, WoW64 and other TIP CLSIDs in this mode. `--tsf-ui-less` separately requests application-managed candidate UI. Leave compatibility off for [Sogou 16.11](TSF_SOGOU_1611.md).
 
 ## 启动与验证
 
-Prepare the [Linux host](SETUP_AND_USAGE.md#1-build-the-linux-host) in `src/ime-grpc-host-v2` and mount the full `target/host64` bundle at `/app` in the isolated namespace. Use one provisioned prefix and endpoint per engine. Earlier EXE results do not imply Winelib coverage for all versions.
+Prepare the [Linux host](SETUP_AND_USAGE.md#1-build-the-linux-host) in `src/ime-grpc-host-v2` and mount the full `target/host64` bundle at `/app` in the isolated namespace. Use one provisioned prefix and endpoint per engine. Use a private, headless Wine desktop and loopback-only networking. Keep the entire installed engine available, including the WeType core and its server or the Japanese converter. These examples use trusted explicit x64 DLLs, not TIP name resolution.
 
 ```sh
 # 微信输入法，中文环境。使用 x64 TIP，不是 ARM64 的 wetype_tip.dll。
@@ -37,6 +37,19 @@ GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_can
 ```
 
 In this fixture, Return with the list open commits the highlighted item. A valid selection RPC instead returns `success=true`, closes the list and leaves an editable conversion, even for the current highlight. Older hosts can return `false` for the same edit. Two Escapes cancel it. Choosing `二本` then typing `toukyou` and Space keeps `二本東京` in preedit until Return. On page two an out-of-range index must leave the context intact; selecting the second item changes preedit, and a separate Return commits it once. Check `GetCommit` and then `GetContext` even on `success=false`. Do not retry, insert the display label or automatically send Return.
+
+### Direct Winelib checks and limits
+
+The native x64 path was exercised through the Linux v2 client, with both flags and the explicit DLLs above. The WeType test checks `nihao`, selection of the second candidate, one commit of the selected text, an empty document and `shijie` + Space → `世界`. Candidate ranking is dictionary-dependent. The five Japanese tests cover conversion, Return, cancellation, continuation and the second page. These checks are not Windows hardware tests or a guarantee for other versions.
+
+For a separate last-close check, run the matching command on a new isolated host. Each test opens and closes three documents in sequence, not concurrently:
+
+```sh
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact wetype_reopens_after_last_close
+GRPC_SERVER_ADDR=http://127.0.0.1:50051 cargo test --locked --test test_grpc_candidates -- --ignored --exact japanese_reopens_after_last_close
+```
+
+Check the service log separately from the client result. Google Japanese Input 3.35 retained `GetSelection` ranges after TIP deactivation (29 in the conversion test, 12 per `nihonn` session in the last-close test). The host keeps the detached document alive for outstanding references. Input correctness and a clean process exit do **not** establish bounded memory use for a long-running service. WeType's two-second first-start grace is not a readiness handshake. Keep to one active document. Headless runs included failures before listen as well as a host fail-fast during a subsequent open, even though other runs completed all three conversions. Wine also reported an independent write fault in `wetype_update.exe` with both hosts. Do not attribute every fault in the shared log to the RPC owner. A joined host does not prove vendor helpers exited or saved their state.
 
 ## 兼容范围
 
