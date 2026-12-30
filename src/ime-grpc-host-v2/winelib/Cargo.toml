@@ -5,9 +5,10 @@ edition = "2021"
 publish = false
 
 [lib]
-crate-type = ["staticlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
+ime-companion-abi = { path = "../companion/abi" }
 clap = { version = "4.5", features = ["derive", "env"] }
 futures-util = { version = "0.3", default-features = false }
 http-body-util = "0.1"
@@ -17,7 +18,7 @@ socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tonic = { version = "0.12", features = ["transport"] }
 uuid = { version = "1", features = ["v4"] }
-winelib = { git = "https://github.com/xdqi/winelib-rs", rev = "9d73a7b46f4ff8fd0e76326a48c62b112380cda1" }
+winelib = { features = ["wow64"], git = "https://github.com/xdqi/winelib-rs", rev = "9d73a7b46f4ff8fd0e76326a48c62b112380cda1" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "test-util"] }

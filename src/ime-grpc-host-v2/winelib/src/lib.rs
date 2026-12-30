@@ -1,8 +1,5 @@
-//! Default Linux Winelib entry point. Only --serve starts a Linux RPC reactor.
-// Bindings cover both DLL variants; offline tests use only the record types.
-#[allow(dead_code)]
-#[cfg_attr(test, allow(unused_imports))]
-mod abi;
+//! Disposable WoW64 fixture host, not a deployment entry point.
+use ime_companion_abi as abi;
 mod heap;
 #[cfg(not(test))]
 mod host;
@@ -15,6 +12,7 @@ mod proto {
 mod loader;
 #[cfg(not(test))]
 mod probe;
+
 mod queue;
 mod reactor;
 mod receive;
@@ -28,60 +26,62 @@ mod transport;
 mod win_model;
 #[path = "../../src/win_rpc.rs"]
 mod win_rpc;
+#[cfg(test)]
+include!(concat!(env!("OUT_DIR"), "/winelib.rs"));
 #[cfg(not(test))]
-#[allow(
-    non_snake_case,
-    non_camel_case_types,
-    dead_code,
-    clippy::upper_case_acronyms
-)]
-mod sys {
-    include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
-}
-
-#[cfg(not(test))]
-fn arguments() -> Result<Vec<String>, String> {
-    // Wine's narrow CRT argv uses the active Windows code page, not UTF-8.
-    let mut count = 0;
-    let argv = unsafe { sys::CommandLineToArgvW(sys::GetCommandLineW(), &mut count) };
-    if argv.is_null() {
-        return Err(format!("CommandLineToArgvW failed: {}", unsafe {
-            sys::GetLastError()
-        }));
-    }
-    let result = (1..count)
-        .map(|i| unsafe {
-            let text = *argv.add(i as usize);
-            let units = std::slice::from_raw_parts(text, sys::lstrlenW(text) as usize);
-            String::from_utf16(units).map_err(|e| e.to_string())
+#[winelib::main(wow64)]
+fn main(wine: &winelib::Wow64) -> Result<(), String> {
+    let windows = windows::bind(wine);
+    let argv = wine
+        .with_arena(4096, |arena| unsafe {
+            assert_eq!(
+                windows.GetCurrentThreadId()?.value,
+                wine.current_thread_id()
+            );
+            let mut count = arena.alloc(0i32)?;
+            let command = windows.GetCommandLineW()?.value;
+            let argv = windows
+                .CommandLineToArgvW(command, count.as_mut_ptr32())?
+                .value;
+            assert!(!argv.is_null() && *count > 1 && *count < 128);
+            let mut arguments = Vec::new();
+            for i in 1..*count {
+                let text = *argv.as_ptr().add(i as usize);
+                let n = windows.lstrlenW(text)?.value as usize;
+                arguments.push(
+                    String::from_utf16(std::slice::from_raw_parts(text.as_ptr(), n)).unwrap(),
+                );
+            }
+            assert!(windows
+                .LocalFree(winelib::Ptr32::from_addr(argv.addr()))?
+                .value
+                .is_null());
+            Ok(arguments)
         })
-        .collect();
-    unsafe {
-        sys::LocalFree(argv.cast());
+        .map_err(|e| e.to_string())?;
+    assert_eq!(argv[0], "--serve");
+    assert_eq!(argv[1], r"Z:\app\i386-windows\ime_companion.dll");
+    let api = unsafe { guest::Engine::load_resident(wine, &argv[1]) }.map_err(|e| e.to_string())?;
+    let signature = unsafe { api.ime_abi_v1() }
+        .map_err(|e| e.to_string())?
+        .value;
+    assert_eq!(signature, 0x494d012008184c28);
+    assert!(api.has_ime_key_v1() && !api.has_ime_heap_stats_v1() && !api.has_ime_prepare_heap_v1());
+    eprintln!(
+        "ELF64 upstream tid={} signature={signature:#x} args={}",
+        wine.current_thread_id(),
+        argv.len()
+    );
+    let engine = loader::Companion { api, wine };
+    if let Ok(which) = std::env::var("LAB_PROBE") {
+        probe::fixture(&engine, which != "qq", which == "multiline")?;
+    } else {
+        host::run(
+            &argv.iter().map(String::as_str).collect::<Vec<_>>(),
+            &engine,
+        )?;
     }
-    result
-}
-
-#[cfg(not(test))]
-#[no_mangle]
-pub extern "C" fn main(_: i32, _: *const *const std::ffi::c_char) -> i32 {
-    match std::panic::catch_unwind(|| {
-        let owned = arguments()?;
-        let args: Vec<_> = owned.iter().map(String::as_str).collect();
-        if args.first() == Some(&"--probe") {
-            probe::run(&args)
-        } else {
-            host::run(&args)
-        }
-    }) {
-        Ok(Ok(())) => 0,
-        Ok(Err(e)) => {
-            eprintln!("{e}");
-            1
-        }
-        Err(payload) => {
-            std::mem::forget(payload);
-            2
-        }
-    }
+    engine.api.close().map_err(|e| e.to_string())?;
+    eprintln!("ELF64 finished: resident binding retired");
+    Ok(())
 }

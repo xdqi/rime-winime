@@ -1,10 +1,25 @@
-//! Load on the Wine entry thread only. Never unload a DLL with native windows,
-//! callbacks or TIP workers that might still refer to its code.
-use crate::abi;
-use crate::receive::{self, Owned};
+//! Isolated ELF64 + PE32 compatibility experiment, not a production loader.
+use crate::{abi as a, guest as g};
+use std::{ffi::c_void, mem::size_of};
+use winelib::{Ptr32, Wow64};
+const _: () = {
+    assert!(size_of::<g::Options>() == 40 && size_of::<g::Snapshot>() == 76);
+    assert!(size_of::<g::Text>() == 8 && size_of::<g::Candidate>() == 24);
+    assert!(
+        std::mem::offset_of!(g::Candidate, quality) == 16
+            && std::mem::offset_of!(g::Snapshot, flags) == 40
+    );
+};
 
-pub struct Companion(abi::Engine);
-
+pub struct Companion<'a> {
+    pub api: g::Engine<'a>,
+    pub wine: &'a Wow64,
+}
+impl From<(Ptr32<u8>, u32)> for g::Text {
+    fn from((data, len): (Ptr32<u8>, u32)) -> Self {
+        Self { data, len }
+    }
+}
 #[derive(Clone, Copy)]
 pub enum Startup<'a> {
     Imm(&'a str),
@@ -17,94 +32,91 @@ pub enum Startup<'a> {
     },
 }
 
-impl Companion {
-    /// # Safety
-    /// Must be called on the Wine entry thread with a trusted, matching PE DLL.
-    pub unsafe fn load(path: &str) -> Result<Self, String> {
-        let bytes = path.as_bytes();
-        if bytes.len() < 3
-            || !bytes[0].is_ascii_alphabetic()
-            || bytes[1] != b':'
-            || !matches!(bytes[2], b'\\' | b'/')
-            || bytes.contains(&0)
-        {
-            return Err("expected an absolute Windows drive path to the companion".into());
-        }
-        let engine = unsafe { abi::Engine::load_resident(path) }.map_err(|e| e.to_string())?;
-        let actual = unsafe { engine.ime_abi_v1() };
-        if actual != abi::SIGNATURE {
-            return Err(format!(
-                "companion ABI mismatch: {actual:#x}, expected {:#x}",
-                abi::SIGNATURE
-            ));
-        }
-        Ok(Self(engine))
+impl Companion<'_> {
+    pub unsafe fn prepare_heap(&self, _: u32) -> Option<i32> {
+        None
     }
-
-    /// # Safety
-    /// Only before startup, with no other thread entering Windows.
-    pub unsafe fn prepare_heap(&self, cutoff: u32) -> Option<i32> {
-        unsafe { self.0.ime_prepare_heap_v1(cutoff) }
-    }
-
     pub fn heap_stats(&self) -> Option<u64> {
-        unsafe { self.0.ime_heap_stats_v1() }
+        None
     }
-
-    /// # Safety
-    /// Trust the selected IME and runtime, including any TIP resolved by COM.
-    /// Wine compatibility requires supported factory bindings and exclusive
-    /// access to the module's imports during patching.
     pub unsafe fn start(&self, startup: Startup<'_>, visible: bool) -> i32 {
-        let text = |s: Option<&str>| s.map(abi::Text::borrowed).unwrap_or_default();
-        let mut options = abi::Options::default();
-        match startup {
-            Startup::Imm(path) => {
-                options.backend = abi::IMM;
-                options.ime_path = abi::Text::borrowed(path);
-            }
-            Startup::Tsf {
-                clsid,
-                name,
-                dll,
-                ui_less,
-                wine_compat,
-            } => {
-                options.backend = abi::TSF;
-                options.tip_clsid = text(clsid);
-                options.tip_name = text(name);
-                options.tip_dll = text(dll);
-                if ui_less {
-                    options.flags |= abi::UI_LESS;
-                }
-                if wine_compat {
-                    options.flags |= abi::WINE_COMPAT;
-                }
+        self.wine
+            .with_arena(65536, |arena| {
+                let (backend, flags, path, clsid, name, dll) = match startup {
+                    Startup::Imm(path) => (a::IMM, 0, Some(path), None, None, None),
+                    Startup::Tsf {
+                        clsid,
+                        name,
+                        dll,
+                        ui_less,
+                        wine_compat,
+                    } => (
+                        a::TSF,
+                        (u32::from(ui_less) * a::UI_LESS)
+                            | (u32::from(wine_compat) * a::WINE_COMPAT),
+                        None,
+                        clsid,
+                        name,
+                        dll,
+                    ),
+                };
+                let text = |s: Option<&str>| s.map(|s| arena.str(s)).transpose();
+                let path = text(path)?;
+                let clsid = text(clsid)?;
+                let name = text(name)?;
+                let dll = text(dll)?;
+                let settings = arena.alloc(g::Options {
+                    backend,
+                    flags: flags | (u32::from(visible) * a::VISIBLE),
+                    ime_path: path.as_ref().map(|s| s.view()).unwrap_or_default(),
+                    tip_clsid: clsid.as_ref().map(|s| s.view()).unwrap_or_default(),
+                    tip_name: name.as_ref().map(|s| s.view()).unwrap_or_default(),
+                    tip_dll: dll.as_ref().map(|s| s.view()).unwrap_or_default(),
+                })?;
+                Ok(self.api.ime_start_v1(settings.as_ptr32())?.value)
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("{e}: {:?}", e.execution());
+                a::TERMINAL
+            })
+    }
+    pub fn key(&self, id: u64, code: u32, mask: u32) -> i64 {
+        match unsafe { self.api.ime_key_v1(id, code, mask) } {
+            Ok(Some(value)) => value.value,
+            Ok(None) => self.scalar(a::KEY, id, code, mask),
+            Err(e) => {
+                eprintln!("{e}: {:?}", e.execution());
+                a::TERMINAL.into()
             }
         }
-        if visible {
-            options.flags |= abi::VISIBLE;
-        }
-        // The PE copies all borrowed strings before returning.
-        unsafe { self.0.ime_start_v1(&options) }
     }
-
-    pub fn key(&self, id: u64, keycode: u32, mask: u32) -> i64 {
-        // None means the export was absent at load time, never a failed key.
-        unsafe { self.0.ime_key_v1(id, keycode, mask) }
-            .unwrap_or_else(|| self.scalar(abi::KEY, id, keycode, mask))
-    }
-
     pub fn scalar(&self, op: u32, id: u64, arg: u32, mask: u32) -> i64 {
-        unsafe {
-            self.0
-                .ime_call_v1(op, id, arg, mask, None, std::ptr::null_mut())
-        }
+        unsafe { self.api.ime_call_v1(op, id, arg, mask, None, Ptr32::null()) }
+            .map(|r| r.value)
+            .unwrap_or(a::TERMINAL as i64)
     }
-
-    pub fn read(&self, op: u32, id: u64, accept: &dyn Fn() -> bool) -> (i64, Option<Owned>) {
-        receive::capture(op, accept, |observe, cookie| unsafe {
-            self.0.ime_call_v1(op, id, 0, 0, Some(observe), cookie)
-        })
+    pub fn read(
+        &self,
+        op: u32,
+        id: u64,
+        accept: &dyn Fn() -> bool,
+    ) -> (i64, Option<crate::receive::Owned>) {
+        // The PE only echoes the non-null cookie. Rust state stays on the ELF64 stack.
+        let token = Ptr32::<c_void>::from_addr(1);
+        let receiver = crate::receive::Receiver::new(op, accept);
+        let visit = |echo: Ptr32<c_void>, view: Ptr32<g::Snapshot>| {
+            if echo.addr() != token.addr() {
+                return a::TERMINAL;
+            }
+            // The companion lends all reachable data to this synchronous invocation.
+            unsafe { receiver.observe(view) }
+        };
+        let status = unsafe { self.api.ime_call_v1(op, id, 0, 0, Some(&visit), token) }
+            .map(|r| r.value)
+            .unwrap_or_else(|e| {
+                eprintln!("snapshot: {e} ({:?})", e.execution());
+                i64::from(a::TERMINAL)
+            });
+        receiver.finish(status)
     }
 }

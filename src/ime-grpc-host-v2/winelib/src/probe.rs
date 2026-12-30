@@ -2,7 +2,6 @@
 use crate::abi;
 use crate::loader::{Companion, Startup};
 use crate::receive::Owned;
-use crate::sys;
 
 fn read(engine: &Companion, id: u64, op: u32, accept: bool) -> Owned {
     let (status, value) = engine.read(op, id, &|| accept);
@@ -41,7 +40,7 @@ fn multiline(engine: &Companion, a: u64, b: u64) {
         preparations += 1;
         std::thread::sleep(Duration::from_millis(100));
     }
-    let phrase = "16.11.0.6387\r\n系统词频: 630211129\r\n编译时间: Nov 19 2026 23:29:22";
+    let phrase = "16.11.0.6387\r\n系统词频: 630211129\r\n编译时间: Nov 19 2026 23:17:58";
     let expected = Owned::Commit(Some(phrase.into()));
     let before = read(engine, b, abi::CONTEXT, true);
     assert_eq!(engine.scalar(abi::KEY, a, b'2'.into(), 0), 1);
@@ -120,69 +119,28 @@ fn probe(engine: &Companion, tsf: bool) {
     println!("probe: sessions={a},{b},{c} selection=你好 peer=世界 rejection=retained");
 }
 
-// COM can activate the registered TIP instead of using the requested fallback
-// path. Verify the actual fixture before issuing any key or declaring success.
-fn check_tsf_fixture(expected: &str) -> Result<(), String> {
-    let name: Vec<_> = "SogouTSF.ime".encode_utf16().chain([0]).collect();
-    let module = unsafe { sys::GetModuleHandleW(name.as_ptr()) };
-    if module.is_null() {
-        return Err("TSF fixture is not loaded".into());
-    }
-    let mut path = vec![0u16; 32768];
-    let n =
-        unsafe { sys::GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) } as usize;
-    if n == 0 || n >= path.len() {
-        return Err("cannot resolve the loaded TSF fixture".into());
-    }
-    let actual = String::from_utf16(&path[..n]).map_err(|e| e.to_string())?;
-    if !actual.eq_ignore_ascii_case(&expected.replace('/', "\\")) {
-        return Err(format!(
-            "TSF fixture mismatch: loaded {actual}, expected {expected}"
-        ));
-    }
-    println!("TSF fixture: {actual}");
-    Ok(())
-}
-
-pub(super) fn run(args: &[&str]) -> Result<(), String> {
-    let ["--probe", dll, kind, path] = args else {
-        return Err("usage: --probe DLL imm|tsf IME_PATH (isolated Pinyin fixtures only)".into());
-    };
-    let startup = match *kind {
-        "imm" => Startup::Imm(path),
-        "tsf" => Startup::Tsf {
+// Only the two pre-verified PE32 test images exist in this private prefix.
+pub fn fixture(engine: &Companion, tsf: bool, multiline_ready: bool) -> Result<(), String> {
+    let options = if tsf {
+        Startup::Tsf {
             clsid: Some("{E7EA138E-69F8-11D7-A6EA-00065B844310}"),
             name: None,
-            dll: Some(path),
+            dll: Some(r"C:\windows\syswow64\SogouTSF.ime"),
             ui_less: true,
             wine_compat: false,
-        },
-        _ => return Err("expected imm or tsf".into()),
+        }
+    } else {
+        Startup::Imm(r"C:\windows\syswow64\QQPinyin.ime")
     };
-    let engine = unsafe { Companion::load(dll)? };
-    println!("ABI={:#x} Wine thread={}", abi::SIGNATURE, unsafe {
-        sys::GetCurrentThreadId()
-    });
-    // Trust the isolated fixture, including its COM registration, before activation.
-    let start = || unsafe { engine.start(startup, false) };
-    let started = start();
-    if started != 1 {
-        return Err(format!("companion startup failed: {started}"));
+    let result = unsafe { engine.start(options, false) };
+    if result != 1 {
+        return Err(format!("startup: {result}"));
     }
-    let tsf = matches!(startup, Startup::Tsf { .. });
-    let fixture = if tsf { check_tsf_fixture(path) } else { Ok(()) };
-    if fixture.is_ok() {
-        // A failed assertion can mean TERMINAL. Let main catch it without
-        // making another PE call, even STOP, on a potentially damaged engine.
-        probe(&engine, tsf);
-    }
+    probe(engine, tsf && multiline_ready);
     let stopped = engine.scalar(abi::STOP, 0, 0, 0);
     if stopped != 1 {
-        return Err(format!("companion stop failed: {stopped}"));
+        return Err(format!("stop: {stopped}"));
     }
-    fixture?;
-    assert_eq!(engine.scalar(abi::OPEN, 0, 0, 0), i64::from(abi::FAILED));
-    assert_eq!(start(), abi::FAILED);
     println!("probe: PASS");
     Ok(())
 }

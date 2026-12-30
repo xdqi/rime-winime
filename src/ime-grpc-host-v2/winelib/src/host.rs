@@ -116,7 +116,7 @@ fn stop(engine: &Companion) -> Result<(), String> {
     }
 }
 
-pub fn run(argv: &[&str]) -> Result<(), String> {
+pub fn run(argv: &[&str], engine: &Companion) -> Result<(), String> {
     let args =
         match Args::try_parse_from(std::iter::once("ime_winelib").chain(argv.iter().copied())) {
             Ok(args) => args,
@@ -126,7 +126,7 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
                 return Ok(());
             }
         };
-    let engine = unsafe { Companion::load(&args.serve)? };
+
     let (queue, jobs) = Queue::new();
     let (ready, signal_ready) = oneshot::channel();
     let (done, drained) = oneshot::channel();
@@ -141,7 +141,7 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
     if let Err(e) = args
         .ime_heap
         .prepare(|cutoff| unsafe { engine.prepare_heap(cutoff) })
-        .and_then(|()| args.start(&engine))
+        .and_then(|()| args.start(engine))
     {
         drop(bind);
         let _ = reactor.join();
@@ -150,7 +150,7 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
     // If TERM arrived during startup the reactor already dropped its sender;
     // drive then sees a disconnected FIFO and proceeds directly to STOP.
     let _ = bind.send(());
-    let result = queue::drive(jobs, |cmd, accept| execute(&engine, cmd, accept));
+    let result = queue::drive(jobs, |cmd, accept| execute(engine, cmd, accept));
     let _ = done.send(());
     let transport = reactor.join();
     // A terminal companion must never be reentered, even to stop it.
@@ -164,6 +164,6 @@ pub fn run(argv: &[&str]) -> Result<(), String> {
             );
         }
     }
-    stop(&engine)?;
+    stop(engine)?;
     transport.map_err(|_| "RPC reactor panicked".to_string())?
 }

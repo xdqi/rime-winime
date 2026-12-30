@@ -5,26 +5,23 @@ fn main() {
         .build_client(false)
         .compile_protos(&[format!("{proto}/rime_service.proto")], &[proto])
         .expect("compile the v2 RPC contract");
-    winelib_bindgen::builder()
-        .filters([
-            "GetLastError",
-            "GetCurrentThreadId",
-            "GetModuleHandleW",
-            "GetModuleFileNameW",
-            "GetCommandLineW",
-            "CommandLineToArgvW",
-            "LocalFree",
-            "lstrlenW",
-        ])
-        .write();
-
-    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    winelib_bindgen::builder()
-        .abi(ime_companion_abi::ABI)
+    let mut dll = winelib_bindgen::builder();
+    dll.abi(ime_companion_abi::ABI)
         .dynamic_library_name("Engine")
         .optional("ime_key_v1")
         .optional("ime_prepare_heap_v1")
-        .optional("ime_heap_stats_v1")
-        .output(out.join("companion.rs"))
+        .optional("ime_heap_stats_v1");
+    winelib_bindgen::wow64_app()
+        .bindings(
+            "windows",
+            winelib_bindgen::builder().filters([
+                "GetCurrentThreadId",
+                "GetCommandLineW",
+                "CommandLineToArgvW",
+                "LocalFree",
+                "lstrlenW",
+            ]),
+        )
+        .bindings("guest", &dll)
         .write();
 }

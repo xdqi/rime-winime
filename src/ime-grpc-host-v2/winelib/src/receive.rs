@@ -1,7 +1,38 @@
 //! Copy while PE storage is still valid. A failed copy is not an acceptance.
 use crate::abi;
+use crate::guest::{Candidate as Row, Snapshot, Text};
 use crate::win_model::{Candidate, Composition, Context, Menu};
-use std::ffi::c_void;
+use std::{
+    cell::{Cell, OnceCell},
+    mem::size_of,
+    str,
+};
+use winelib::Ptr32;
+
+#[cfg(test)]
+mod tests;
+
+// Check the guest extent *before* widening. A valid ELF64 extent may wrap
+// at the PE32 boundary. Numeric checks cannot prove a pointer is readable.
+unsafe fn slice<'a, T>(ptr: Ptr32<T>, count: u32) -> Result<&'a [T], i32> {
+    let bytes = (count as usize)
+        .checked_mul(size_of::<T>())
+        .ok_or(abi::INVALID)?;
+    if bytes > i32::MAX as usize || ptr.addr().checked_add(bytes as u32).is_none() {
+        return Err(abi::INVALID);
+    }
+    unsafe { abi::checked_slice(ptr.as_ptr(), count as usize) }
+}
+
+impl Text {
+    unsafe fn read(&self) -> Result<Option<&str>, i32> {
+        if self.data.is_null() && self.len == 0 {
+            return Ok(None);
+        }
+        let data = unsafe { slice(self.data, self.len)? };
+        str::from_utf8(data).map(Some).map_err(|_| abi::INVALID)
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Owned {
@@ -9,7 +40,7 @@ pub enum Owned {
     Commit(Option<String>),
 }
 
-unsafe fn copy(view: &abi::Snapshot, op: u32) -> Result<Owned, i32> {
+unsafe fn copy(view: &Snapshot, op: u32) -> Result<Owned, i32> {
     if op == abi::COMMIT {
         return match (view.flags, unsafe { view.commit.read()? }) {
             (0, None) => Ok(Owned::Commit(None)),
@@ -17,7 +48,7 @@ unsafe fn copy(view: &abi::Snapshot, op: u32) -> Result<Owned, i32> {
             _ => Err(abi::INVALID),
         };
     }
-    let text = |s: &abi::Text| unsafe { s.read() }.map(|s| s.unwrap_or_default().to_owned());
+    let text = |s: &Text| unsafe { s.read() }.map(|s| s.unwrap_or_default().to_owned());
     if op != abi::CONTEXT
         || view.flags & !(abi::HAS_COMPOSITION | abi::HAS_MENU | abi::LAST_PAGE) != 0
     {
@@ -37,7 +68,10 @@ unsafe fn copy(view: &abi::Snapshot, op: u32) -> Result<Owned, i32> {
         });
     }
     if view.flags & abi::HAS_MENU != 0 {
-        let source = unsafe { abi::checked_slice(view.items, view.count)? };
+        if view.count > 4096 {
+            return Err(abi::INVALID);
+        }
+        let source: &[Row] = unsafe { slice(view.items, view.count)? };
         let mut candidates = Vec::new();
         candidates
             .try_reserve_exact(source.len())
@@ -64,193 +98,52 @@ unsafe fn copy(view: &abi::Snapshot, op: u32) -> Result<Owned, i32> {
     Ok(Owned::Context(context))
 }
 
-struct Receiver<'a> {
+pub struct Receiver<'a> {
     op: u32,
     accept: &'a dyn Fn() -> bool,
-    value: Option<Owned>,
+    called: Cell<bool>,
+    accepted: Cell<bool>,
+    value: OnceCell<Owned>,
 }
 
-// Only the synchronous call gets the callback and its stack slot. Keep the
-// copy separate from the status: the probe also checks rejected deliveries.
-pub fn capture(
-    op: u32,
-    accept: &dyn Fn() -> bool,
-    call: impl FnOnce(abi::Observe, *mut c_void) -> i64,
-) -> (i64, Option<Owned>) {
-    let mut slot = Receiver {
-        op,
-        accept,
-        value: None,
-    };
-    let status = call(observe, std::ptr::from_mut(&mut slot).cast());
-    (status, slot.value)
-}
+impl<'a> Receiver<'a> {
+    pub fn new(op: u32, accept: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            op,
+            accept,
+            called: Cell::new(false),
+            accepted: Cell::new(false),
+            value: OnceCell::new(),
+        }
+    }
 
-#[winelib::callback]
-unsafe fn observe(cookie: *mut c_void, result: *const abi::Snapshot) -> i32 {
-    let outcome = std::panic::catch_unwind(|| {
-        if cookie.is_null() || !cookie.cast::<Receiver>().is_aligned() {
+    /// # Safety
+    /// All in-range pointers must refer to initialized, immutable PE32 data
+    /// for this callback only, including nested strings and candidate rows.
+    pub unsafe fn observe(&self, snapshot: Ptr32<Snapshot>) -> i32 {
+        if self.called.replace(true) {
             return 0;
         }
-        // The caller owns this slot on the entry thread for the duration of the call.
-        let receiver = unsafe { &mut *cookie.cast::<Receiver>() };
-        if receiver.value.is_some() {
+        let Ok([view]) = (unsafe { slice(snapshot, 1) }) else {
+            return 0;
+        };
+        let Ok(owned) = (unsafe { copy(view, self.op) }) else {
+            return 0;
+        };
+        if self.value.set(owned).is_err() {
             return 0;
         }
-        let Ok(snapshot) = (unsafe { abi::checked_slice(result, 1) }) else {
-            return 0;
-        };
-        let Ok(owned) = (unsafe { copy(&snapshot[0], receiver.op) }) else {
-            return 0;
-        };
-        receiver.value = Some(owned);
-        (receiver.accept)() as i32
-    });
-    outcome.unwrap_or_else(|payload| {
-        std::mem::forget(payload);
-        abi::TERMINAL
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ptr;
-
-    fn receive(view: &abi::Snapshot, op: u32) -> Option<Owned> {
-        let (accepted, value) = capture(op, &|| true, |observe, cookie| {
-            i64::from(unsafe { observe(cookie, view) })
-        });
-        assert_eq!(accepted, i64::from(value.is_some()));
-        value
+        self.accepted.set((self.accept)());
+        self.accepted.get() as i32
     }
 
-    #[test]
-    fn rejection_keeps_the_first_copy_but_does_not_acknowledge_it() {
-        let view = abi::Snapshot {
-            flags: abi::HAS_COMMIT,
-            commit: abi::Text::borrowed("first"),
-            ..Default::default()
-        };
-        let (status, value) = capture(abi::COMMIT, &|| false, |observe, cookie| {
-            assert_eq!(unsafe { observe(cookie, &view) }, 0);
-            assert_eq!(unsafe { observe(cookie, &abi::Snapshot::default()) }, 0);
-            i64::from(abi::REJECTED)
-        });
-        assert_eq!(status, i64::from(abi::REJECTED));
-        assert_eq!(value, Some(Owned::Commit(Some("first".into()))));
-    }
-
-    #[test]
-    fn owns_strings_and_keeps_page_metadata() {
-        let preedit = String::from("ni'hao");
-        let text = String::from("你好\r\n世界");
-        // The i686 projection adds a zero-sized marker before the f64.
-        #[allow(clippy::needless_update)]
-        let item = abi::Candidate {
-            text: abi::Text::borrowed(&text),
-            comment: abi::Text::borrowed("note"),
-            quality: 0.25,
-            ..Default::default()
-        };
-        let view = abi::Snapshot {
-            preedit: abi::Text::borrowed(&preedit),
-            preview: abi::Text::borrowed("preview"),
-            select_keys: abi::Text::borrowed("abc"),
-            items: &item,
-            count: 1,
-            flags: abi::HAS_COMPOSITION | abi::HAS_MENU | abi::LAST_PAGE,
-            length: 6,
-            cursor: 3,
-            start: 1,
-            end: 4,
-            page_size: 3,
-            page: 2,
-            highlight: 0,
-            total: 1,
-            ..Default::default()
-        };
-        let Some(Owned::Context(context)) = receive(&view, abi::CONTEXT) else {
-            panic!("lost context")
-        };
-        drop(text);
-        drop(preedit);
-        assert_eq!(context.commit_text_preview, "preview");
-        assert_eq!(
-            context.composition.unwrap(),
-            Composition {
-                preedit: "ni'hao".into(),
-                length: 6,
-                cursor_pos: 3,
-                sel_start: 1,
-                sel_end: 4
-            }
-        );
-        assert_eq!(
-            context.menu.unwrap(),
-            Menu {
-                candidates: vec![Candidate {
-                    text: "你好\r\n世界".into(),
-                    comment: "note".into(),
-                    quality: 0.25
-                }],
-                page_size: 3,
-                page_no: 2,
-                is_last_page: true,
-                highlighted_candidate_index: 0,
-                num_candidates: 1,
-                select_keys: "abc".into()
-            }
-        );
-    }
-
-    #[test]
-    fn missing_and_empty_commits_are_distinct() {
-        let mut view = abi::Snapshot::default();
-        assert_eq!(receive(&view, abi::COMMIT), Some(Owned::Commit(None)));
-        view.flags = abi::HAS_COMMIT;
-        view.commit = abi::Text::borrowed("");
-        assert_eq!(
-            receive(&view, abi::COMMIT),
-            Some(Owned::Commit(Some(String::new())))
-        );
-    }
-
-    #[test]
-    fn inconsistent_commit_presence_is_rejected() {
-        let mut view = abi::Snapshot {
-            commit: abi::Text::borrowed("unacknowledged"),
-            ..Default::default()
-        };
-        assert_eq!(receive(&view, abi::COMMIT), None);
-        view.commit = abi::Text::borrowed("");
-        assert_eq!(receive(&view, abi::COMMIT), None);
-        view.flags = abi::HAS_COMMIT;
-        view.commit = abi::Text::default();
-        assert_eq!(receive(&view, abi::COMMIT), None);
-    }
-
-    #[test]
-    fn invalid_snapshots_are_not_accepted() {
-        let mut view = abi::Snapshot {
-            flags: abi::HAS_MENU,
-            count: 1,
-            ..Default::default()
-        };
-        assert_eq!(receive(&view, abi::CONTEXT), None);
-        view.items = ptr::dangling();
-        view.count = usize::MAX;
-        assert_eq!(receive(&view, abi::CONTEXT), None);
-        let bad = [0xff];
-        view = abi::Snapshot {
-            flags: abi::HAS_COMMIT,
-            commit: abi::Text {
-                data: bad.as_ptr(),
-                len: 1,
-            },
-            ..Default::default()
-        };
-        assert_eq!(receive(&view, abi::CONTEXT), None);
-        assert_eq!(receive(&view, abi::COMMIT), None);
+    pub fn finish(self, status: i64) -> (i64, Option<Owned>) {
+        // A rejected copy is visible only to the probe. RPC requires status 1.
+        match (status, self.accepted.get()) {
+            (1, true) => (status, self.value.into_inner()),
+            (n, false) if n == i64::from(abi::REJECTED) => (status, self.value.into_inner()),
+            (n, false) if n < 0 => (status, None),
+            _ => (i64::from(abi::TERMINAL), None),
+        }
     }
 }
