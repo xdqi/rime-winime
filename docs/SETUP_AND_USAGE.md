@@ -258,17 +258,17 @@ exec /path/to/host64/ime-host \
 
 | Flag | Env Variable | Default | Description |
 |---|---|---|---|
-| `--arch` | `GRPC_IME_ARCH` | auto | `ime-host` launcher only (stripped before exec): `win64`/`x64`/`x86_64`/`64` or `wow64`/`win32`/`x86`/`32`; overrides automatic PE/CLSID selection in unified single-ELF bundles |
+| `--arch` | `GRPC_IME_ARCH` | auto | `ime-host` launcher only (stripped before exec): `win64`/`x64`/`x86_64`/`64` or `wow64`/`win32`/`x86`/`32`; overrides automatic PE/registry selection in unified single-ELF bundles |
 | `--bind` | `GRPC_BIND_ADDR` | `127.0.0.1:50051` | gRPC listen address |
 | `--ime-heap` | `GRPC_IME_HEAP` | `auto` | Legacy companion control only. `off`, `auto` (currently native), or an explicit experimental cutoff in bytes: `16`, `40`, `64`, `128`, `256`. |
 | `--ime-type` | `GRPC_IME_TYPE` | `imm` | Select `imm` or `tsf` at startup |
 | `--tip-clsid` | `GRPC_TIP_CLSID` | unset | TSF class ID |
-| `--tip-name` | `GRPC_TIP_NAME` | unset | Windows EXE only: TSF display name substring |
-| `--tip-dll` | `GRPC_TIP_DLL` | unset | Direct: trusted absolute Windows DLL path with CLSID; EXE: also accepts a filename |
+| `--tip-name` | `GRPC_TIP_NAME` | unset | TSF display name substring resolved from the Wine/Windows registry |
+| `--tip-dll` | `GRPC_TIP_DLL` | unset | Trusted absolute Windows DLL path (with `--tip-clsid` or `--tip-name`), or a registered DLL filename resolved via registry |
 | `--tsf-ui-less` | `GRPC_TSF_UI_LESS` | `false` | Require UI-less TSF activation and host UI elements |
 | `--tsf-wine-compat` | `GRPC_TSF_WINE_COMPAT` | `false` | Native x64 Winelib or Windows EXE: opt in to [Wine compatibility for WeType or Google Japanese Input](TSF_WINE_COMPAT.md); separate from `--tsf-ui-less` |
 | `--ime-path` | `GRPC_IME_PATH` | `C:\Windows\system32\SogouPY.ime` | Path to `.ime` DLL (Wine path) |
-| `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Windows EXE only: show the host window on a private desktop. [Headless x64 Wine TSF](TSF_SOGOU_1611.md#multiline-input) can receive pastes without this flag. |
+| `--show-window` | `GRPC_SHOW_WINDOW` | `false` | Show the IMM/TSF host window on a private desktop (disables Sogou TSF STA reuse). [Headless x64 Wine TSF](TSF_SOGOU_1611.md#multiline-input) can receive pastes without this flag. |
 | `--session-timeout-sec` | `GRPC_SESSION_TIMEOUT_SEC` | `600` | EXE only, parsed but unused. Explicitly destroy sessions; TSF permits 32 open sessions. |
 
 ### rime-remote Schema
@@ -664,7 +664,7 @@ sudo journalctl -u ime64.service -f   # Follow service output
 
 ### ime-grpc-host-v2
 
-Winelib prints its listener PID and startup errors to stderr. The standalone EXE and native test binary initialize `tracing` with `RUST_LOG` (`error`, `warn`, `info`, `debug`, `trace`). Do not assume this variable controls the Winelib service or all TSF diagnostics. Keep logs private; they may include key and composition data.
+Both the direct Winelib host and the standalone EXE / native test binary initialize `tracing` with `RUST_LOG` (`error`, `warn`, `info`, `debug`, `trace`; Winelib defaults to `ime_winelib=info` on stderr) and print the listener PID and startup errors to stderr. Direct Winelib RPC debug logs record session metadata and counts without logging typed text or candidates. Keep service logs private; Wine or EXE diagnostics may still include sensitive session details.
 
 ### rime-remote
 
