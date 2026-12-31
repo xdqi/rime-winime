@@ -13,6 +13,18 @@ def x64_pe(path):
         return f.read(6) == b"PE\0\0\x64\x86"
 
 
+PAYLOADS = ("ime_winelib.dll", "ime_winelib_x64.dll", "ime_winelib_wow64.dll")
+LEGACY = (
+    "ime_winelib.exe.so",
+    "ime_winelib.exe",
+    "x86_64-unix/winelib_bridge.so",
+    "i386-windows/winelib_bridge.dll",
+    "i386-windows/ime_winelib.exe",
+    "ime_companion.dll",
+    ".winelib-files",
+)
+
+
 def elf64(path):
     with path.open("rb") as f:
         return f.read(5) == b"\x7fELF\x02"
@@ -24,7 +36,7 @@ def main():
     parser.add_argument("--wine-root", type=Path, required=True, help="self-contained Wine installation")
     parser.add_argument("--client", type=Path, required=True, help="Linux test_grpc_candidates executable")
     host = parser.add_mutually_exclusive_group(required=True)
-    host.add_argument("--bundle", type=Path, help="unified host or host64 single-ELF Winelib directory")
+    host.add_argument("--bundle", type=Path, help="host or host64 single-ELF Winelib directory")
     host.add_argument("--exe", type=Path, help="standalone x64 Windows host")
     args = parser.parse_args()
     prefix = args.prefix.resolve(strict=True)
@@ -61,11 +73,24 @@ def main():
     mounts = {"/app/client": args.client,
               "/app/supervisor.py": Path(__file__).with_name("supervisor.py")}
     if args.bundle:
-        for name in ("ime-host", "ime_winelib_x64.dll"):
-            mounts["/app/" + name] = args.bundle / name
-        wow64 = args.bundle / "ime_winelib_wow64.dll"
-        if wow64.exists():
-            mounts["/app/ime_winelib_wow64.dll"] = wow64
+        # Bind the real payload under its own .dll name (the Win64 host resolves its
+        # basename through /proc/self/exe) and expose the launcher symlink separately.
+        def present(path):
+            return path.exists() or path.is_symlink()
+
+        if any(present(args.bundle / name) for name in LEGACY):
+            parser.error(f"refusing legacy or mixed Winelib bundle in {args.bundle}")
+        payloads = [n for n in PAYLOADS if present(args.bundle / n)]
+        if len(payloads) != 1:
+            parser.error(f"expected exactly one host payload {PAYLOADS} in {args.bundle}")
+        payload = payloads[0]
+        if payload == "ime_winelib_wow64.dll":
+            parser.error("expected an x64 or dual bundle for the x64 Sogou TSF fixture")
+        mounts["/app/" + payload] = args.bundle / payload
+        link = args.bundle / "ime-host"
+        if not link.is_symlink() or os.readlink(link) != payload:
+            parser.error(f"expected bundle symlink ime-host -> {payload}")
+        symlinks = ["--symlink", payload, "/app/ime-host"]
     else:
         mounts["/app/host.exe"] = args.exe
     for dest, src in mounts.items():
@@ -75,16 +100,22 @@ def main():
             parser.error(f"not an x64 PE: {src}")
         if dest.endswith(".dll") and not elf64(src):
             parser.error(f"not an ELF64 host payload: {src}")
-        if dest in ("/app/client", "/app/ime-host", "/app/ime_winelib_x64.dll", "/app/ime_winelib_wow64.dll") and not os.access(src, os.X_OK):
+        if dest != "/app/supervisor.py" and not os.access(src, os.X_OK):
             parser.error(f"not executable: {src}")
         command += ["--ro-bind", str(src.resolve(strict=True)), dest]
-    for key, value in {
+    if args.bundle:
+        command += symlinks
+    env = {
         "HOME": "/home/test", "USER": "test", "PATH": "/wine/bin:/usr/bin:/usr/sbin",
         "WINELOADER": "/wine/bin/wine", "WINESERVER": "/wine/bin/wineserver",
         "WINEPREFIX": "/prefix", "WINEARCH": "win64", "WINEDEBUG": "-all",
         "WINEDLLOVERRIDES": "msctf,imm32=b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe=d",
         "GRPC_SERVER_ADDR": "http://127.0.0.1:50051", "IME_TEST_SUPERVISED": "1",
-    }.items():
+        "HOST_IMAGE": "/app/" + payload if args.bundle else "/app/host.exe",
+    }
+    if args.bundle and payload == "ime_winelib_x64.dll":
+        env["WINE_LIBDIR"] = "/wine/lib/wine"
+    for key, value in env.items():
         command += ["--setenv", key, value]
     command += ["--", "/usr/bin/python3", "-I", "-u", "/app/supervisor.py"]
     os.execvp(command[0], command)
