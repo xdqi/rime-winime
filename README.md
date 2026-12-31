@@ -45,8 +45,9 @@ Match the package to the IME bitness. Both the [direct host](src/ime-grpc-host-v
 ```bash
 # After exporting WINELIB_RS and preparing the Cargo caches in the setup guide:
 cd src/ime-grpc-host-v2
-make                 # x64: target/host64/ (Sogou 16.3 or 16.11)
-# make BITS=32       # WoW64: target/host32/ (PE32 IME, new WoW64 prefix)
+make                 # dual single-ELF (x64 + WoW64): target/host/
+# make BITS=64       # x64 single-ELF only: target/host64/
+# make BITS=32       # WoW64 single-ELF only: target/host32/ (PE32 IME, new WoW64 prefix)
 
 # Rime plugin
 cd ../rime-remote
@@ -61,7 +62,7 @@ This example uses an already provisioned Sogou 16.3 IMM prefix. Run from `src/im
 ```bash
 # Terminal 1: Start the IME host under Wine
 WINEPREFIX="${WINEPREFIX:?Set the dedicated Sogou 16.3 prefix}" WINEDEBUG=-all \
-  target/host64/ime-host \
+  target/host/ime-host \
   --bind 127.0.0.1:50051 --ime-path "C:\\windows\\system32\\SogouPY.ime"
 
 # Terminal 2: Deploy Rime schema and restart your frontend

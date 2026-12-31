@@ -79,14 +79,15 @@ m="$PWD/docs/qqpinyin-$version"
 
 ## Use the headless host
 
-**The helper's network isolation ends when it exits.** Enforce [IPv4 and IPv6 isolation](SETUP_AND_USAGE.md#network-isolation-iptables) separately for the service. Omitting EXEs does not prevent network access by the engine. Use a private test listener with no active service or shared writable dictionary. Build the [x86 Linux bundle](SETUP_AND_USAGE.md#1-build-the-linux-host) with `make BITS=32`. In that isolated environment, with `zh_CN.UTF-8` available, set `package` to the selected package directory:
+**The helper's network isolation ends when it exits.** Enforce [IPv4 and IPv6 isolation](SETUP_AND_USAGE.md#network-isolation-iptables) separately for the service. Omitting EXEs does not prevent network access by the engine. Use a private test listener with no active service or shared writable dictionary. The `qqpinyin.sh` helper creates a legacy `WINEARCH=win32` prefix; run that `win32` prefix with the fallback 32-bit Windows EXE (`make exe BITS=32`), or stage the extracted files (`QQPinyin.ime` under `C:\windows\syswow64\`, `Program Files (x86)\Tencent\QQPinyin\`, and `Wow6432Node\Tencent\QQPinyin`) into a **new** `WINEARCH=wow64` prefix for the direct Winelib single-ELF host (`make` -> `target/host/ime-host`, or `make BITS=32` -> `target/host32/ime-host`). In that isolated environment, with `zh_CN.UTF-8` available:
 
 ```bash
-export WINEPREFIX="${package:?}/prefix" WINEARCH=win32
+# Direct Winelib single-ELF (requires a provisioned WINEARCH=wow64 prefix)
+export WINEPREFIX="${wow64_prefix:?}" WINEARCH=wow64
 export LANG=zh_CN.UTF-8 WINEDEBUG=-all
 export WINEDLLOVERRIDES='msctf,imm32=b;mscoree,mshtml,winemenubuilder.exe,winedbg.exe=d'
-src/ime-grpc-host-v2/target/host32/ime-host --bind 127.0.0.1:50051 \
-  --ime-type imm --ime-path 'C:\windows\system32\QQPinyin.ime'
+src/ime-grpc-host-v2/target/host/ime-host --bind 127.0.0.1:50051 \
+  --ime-type imm --ime-path 'C:\windows\syswow64\QQPinyin.ime'
 ```
 
 Run the [partial-selection test](SETUP_AND_USAGE.md#isolated-lifecycle-regressions) with a fresh test dictionary. Stop the actual Winelib owner by PID, verify the listener closes and check `wineserver -w` separately in the same environment. Never use a global kill command. For upgrades or rollback, keep the old prefix intact, back up the entire package while idle and switch paths only after stopping the previous service. No profile migration is performed.

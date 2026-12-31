@@ -41,9 +41,9 @@ For 64-bit IMEs: place in Wine's `C:\Windows\system32\` inside a 64-bit prefix.
 
 ### 1. Build the Linux host
 
-The default Linux host in this tree uses **direct Winelib single-ELF packaging** (`cargo-winelib build --single-elf`). Both payloads run ELF64 Rust and include IMM, TSF and TIP support (`--tsf-wine-compat` remains x64-only): `ime_winelib_x64.dll` calls a PE32+ IME natively, and `ime_winelib_wow64.dll` runs Wine WoW64 via an embedded PE32 guest (`memfd` + `mlock`), not Linux multilib or an i686 Rust host. Neither package uses `ime_companion.dll` or the private snapshot ABI. Keep the [separate control](../src/ime-grpc-host-v2/winelib-control/README.md) out of the package and its build directory.
+The default Linux host in this tree uses **direct Winelib dual-target single-ELF packaging** (`cargo-winelib build --target dual --memory mixed --single-elf`). A single ELF64 binary (`ime_winelib.dll`, exposed via relative symlink `ime-host -> ime_winelib.dll`) contains IMM, TSF, TIP, native PE32+ (`win64`), and Wine WoW64 (`wow64`, via an embedded PE32 guest using `memfd` + `mlock`, not Linux multilib or an i686 Rust host); `--tsf-wine-compat` remains x64-only. Single-architecture single-ELF builds (`BITS=64` -> `ime_winelib_x64.dll`, `BITS=32` -> `ime_winelib_wow64.dll`) remain available. Legacy multi-file Winelib bundles, `ime_companion.dll`, and the private snapshot ABI are not used. Keep the [separate control](../src/ime-grpc-host-v2/winelib-control/README.md) out of the package and its build directory.
 
-Use Rust 1.94+, GNU Make, Git, `protoc`, Wine development tools and Unix import archives from one installation. WoW64 also needs i686 MinGW-w64 (and at runtime `/proc`, `memfd_create`, `MAP_32BIT` and sufficient `RLIMIT_MEMLOCK` for the embedded PE32 image). From `src/ime-grpc-host-v2`, point `WINELIB_RS` at a trusted local [winelib-rs](https://github.com/xdqi/winelib-rs) repository containing commit `67f970ff8c7ccde6b18594d9066dd3fea90fdd4c`. `make prepare` archives that commit under `target/winelib-rs`. COM support is upstream; no local patch or experimental worktree is required. It never checks out or updates the input repository. Do not edit that generated tree. Inspect and move stale output aside before rebuilding.
+Use Rust 1.94+, GNU Make, Git, `protoc`, Wine development tools and Unix import archives from one installation. Dual and WoW64 builds also need i686 MinGW-w64 (and at runtime `/proc`, `memfd_create`, `MAP_32BIT` and sufficient `RLIMIT_MEMLOCK` for the embedded PE32 image). From `src/ime-grpc-host-v2`, point `WINELIB_RS` at a trusted local [winelib-rs](https://github.com/xdqi/winelib-rs) repository containing commit `36e07c767151649586e023efa1e3d6cab438b1a0` (`v0.2.0`). `make prepare` archives that commit under `target/winelib-rs`. COM and dual-target support are upstream; no local patch or experimental worktree is required. It never checks out or updates the input repository. Do not edit that generated tree. Inspect and move stale output aside before rebuilding.
 
 ```bash
 export WINELIB_RS=/absolute/path/to/winelib-rs
@@ -53,12 +53,12 @@ make prepare
 # Cache all locked dependencies on a build machine before frozen builds.
 cargo fetch --locked --manifest-path target/winelib-rs/Cargo.toml
 cargo fetch --locked --manifest-path winelib/Cargo.toml
-make                  # target/host/ (unified: ime_winelib_x64.dll + ime_winelib_wow64.dll + ime-host)
-# make BITS=64        # target/host64/ (x64 single-ELF only)
-# make BITS=32        # target/host32/ (WoW64 single-ELF only)
+make                  # target/host/ (dual single-ELF: ime_winelib.dll + ime-host -> ime_winelib.dll)
+# make BITS=64        # target/host64/ (x64 single-ELF: ime_winelib_x64.dll + ime-host symlink)
+# make BITS=32        # target/host32/ (WoW64 single-ELF: ime_winelib_wow64.dll + ime-host symlink)
 ```
 
-The [Makefile](../src/ime-grpc-host-v2/Makefile) builds its CLI from the same prepared sources and refuses to mix legacy multi-file and single-ELF files in the output directory. Use an absolute `CARGO_TARGET_DIR` to move build products and packages; preparation still uses the fixed path above. Build outside live service directories. Copy the **whole** [bundle](../src/ime-grpc-host-v2/winelib/README.md) as a unit. The [launcher](../src/ime-grpc-host-v2/scripts/ime-host) expects an absolute `WINEPREFIX` for a provisioned dedicated 64-bit / `WINEARCH=wow64` prefix, selects `ime_winelib_x64.dll` or `ime_winelib_wow64.dll` from `--arch` / `GRPC_IME_ARCH`, PE headers or registry CLSID views (failing closed on conflicts or ambiguity), and derives `WINE_LIBDIR` (plus `LD_LIBRARY_PATH` for WoW64) from `WINE_LIBDIR`, `WINELOADER`, or `wine` on `PATH`. The launcher does not create a sandbox or select another engine on failure.
+The [Makefile](../src/ime-grpc-host-v2/Makefile) builds its CLI from the same prepared sources and refuses to mix legacy multi-file artifacts or mismatched single-ELF payloads in the output directory. Use an absolute `CARGO_TARGET_DIR` to move build products and packages; preparation still uses the fixed path above. Build outside live service directories. Copy the **whole** [bundle](../src/ime-grpc-host-v2/winelib/README.md) as a unit, preserving `ime-host` as a relative symlink to its `.dll` payload (never a hard link or a renamed file without `.dll`). In the default `dual` binary, the pre-Wine Rust [launcher](../src/ime-grpc-host-v2/winelib/src/launcher.rs) expects an absolute `WINEPREFIX` for a provisioned dedicated 64-bit / `WINEARCH=wow64` prefix, selects Win64 or WoW64 from `--arch` / `GRPC_IME_ARCH`, PE headers (with `system32` -> `syswow64` fallback) or offline registry TIP views (failing closed on conflicts or ambiguity), derives `WINE_LIBDIR` from `WINE_LIBDIR`, `WINELOADER`, or `wine` on `PATH`, and overrides empty/`win64` `WINEARCH` to `wow64` for WoW64 without modifying `WINEPREFIX`. Single-architecture builds run directly without a wrapper: under relocated Wine, `BITS=64` requires explicit `WINE_LIBDIR`, and `BITS=32` requires `LD_LIBRARY_PATH=<wine_libdir>/x86_64-unix` (and avoiding inherited `WINEARCH=win64` on Wine 12). The host does not create a sandbox or select another engine on failure.
 
 For manual TCP rollback, stop the host, wait for its listener and private prefix to be released, and explicitly reopen clients. `cargo fetch --locked` then `make exe` builds `target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe`; use `make exe BITS=32` for `i686-pc-windows-gnu`. Run it via `wine` with the same IME options. Plain `cargo build --release` on Linux still builds the native librime test backend, not a Windows IME host. No installer, service or prefix is migrated automatically.
 
@@ -98,9 +98,9 @@ Use a fresh disk-backed prefix, private desktop and clipboard, no external route
   --tip-dll 'C:\windows\system32\SogouTSF.ime' --tsf-ui-less
 ```
 
-Point a v2 client inside the same network namespace at that endpoint. The default address is `127.0.0.1:50051`; keep this plaintext service isolated. The direct TSF path requires `--tip-clsid`. Without `--tip-dll` it uses registered COM activation; supplying an absolute DLL path selects its class factory directly. It initializes a real worker before listening. `--help` lists the options. There is no schema routing or automatic session expiry.
+Point a v2 client inside the same network namespace at that endpoint. The default address is `127.0.0.1:50051`; keep this plaintext service isolated. Direct TSF selects a TIP by `--tip-clsid`, `--tip-name`, or basename `--tip-dll` (activating via COM), or directly from an absolute Windows `--tip-dll` path for an unregistered TIP. It initializes a real worker before listening. `--help` lists the options. There is no schema routing or automatic session expiry.
 
-For ordered shutdown send Linux SIGTERM to the **actual host PID** reported by `Winelib RPC pid=...` in its PID namespace. Verify process identity first: the launcher can be a separate Wine `start.exe`, particularly on x64. Check the process exit status and private wineserver wait independently. The host does not force-stop a hung native call or kill IME helpers.
+For ordered shutdown send Linux SIGTERM to the **actual host PID** reported by `Winelib RPC pid=...` in its PID namespace (verified via `ime-host-stop.py` in systemd units). Check the process exit status and private wineserver wait independently. The host does not force-stop a hung native call or kill IME helpers.
 
 The service returns `RESOURCE_EXHAUSTED` rather than waiting for space when 16 jobs are already queued. An admitted destroy is ordered even if its caller cancels. `FAILED_PRECONDITION` after rejected local delivery requires an explicit `GetCommit` or close. Do not replay a key or selection on an RPC error: cancellation cannot undo a dispatched call or recover a lost response.
 
@@ -258,7 +258,7 @@ exec /path/to/host64/ime-host \
 
 | Flag | Env Variable | Default | Description |
 |---|---|---|---|
-| `--arch` | `GRPC_IME_ARCH` | auto | `ime-host` launcher only (stripped before exec): `win64`/`x64`/`x86_64`/`64` or `wow64`/`win32`/`x86`/`32`; overrides automatic PE/registry selection in unified single-ELF bundles |
+| `--arch` | `GRPC_IME_ARCH` | auto | Winelib host (`win64`/`x64`/`x86_64`/`64` or `wow64`/`win32`/`x86`/`32`): overrides automatic PE/registry selection in the dual single-ELF binary, or validates against the compiled target in single-architecture builds |
 | `--bind` | `GRPC_BIND_ADDR` | `127.0.0.1:50051` | gRPC listen address |
 | `--ime-heap` | `GRPC_IME_HEAP` | `auto` | Legacy companion control only. `off`, `auto` (currently native), or an explicit experimental cutoff in bytes: `16`, `40`, `64`, `128`, `256`. |
 | `--ime-type` | `GRPC_IME_TYPE` | `imm` | Select `imm` or `tsf` at startup |
@@ -578,7 +578,7 @@ After this, `SogouPY.ime` (64-bit PE32+) lives at `C:\Windows\system32\SogouPY.i
 
 ### Systemd Service
 
-Example for a dedicated, non-delegated cgroup v2 service. Stage the matching Winelib bundle under `/opt/ime/host64`, verify network isolation, Wine and the dedicated prefix separately. Install the [stop helper](../src/ime-grpc-host-v2/scripts/ime-host-stop.py) separately from the bundle. It needs Linux pidfds, Python 3.11+ and service-user access to the unit's process list, mappings, process roots and environment. Set `WINEPREFIX` in the unit, not only in a launcher.
+Example for a dedicated, non-delegated cgroup v2 service. Stage the matching single-ELF Winelib bundle under `/opt/ime/host` (dual `ime_winelib.dll`) or `/opt/ime/host64` (`ime_winelib_x64.dll`), preserving the relative `ime-host -> <payload>.dll` symlink. Verify network isolation, Wine and the dedicated prefix separately. Install the [stop helper](../src/ime-grpc-host-v2/scripts/ime-host-stop.py) separately from the bundle (it supports single-ELF bundles only and rejects legacy multi-file or mixed bundles). It needs Linux pidfds, Python 3.11+ and service-user access to the unit's process list, mappings, process roots and environment. Set `WINEPREFIX` in the unit, not only in a launcher.
 
 ```bash
 # From the repository root, before installing the unit:
@@ -609,8 +609,8 @@ Environment="GRPC_BIND_ADDR=127.0.0.1:50056"
 Environment="GRPC_IME_PATH=C:\\Windows\\system32\\SogouPY.ime"
 Environment="PATH=/opt/wine-staging/bin:/usr/bin:/bin"
 TimeoutStartSec=120
-ExecStart=/opt/ime/host64/ime-host
-ExecStop=/usr/bin/python3 -I /usr/local/libexec/ime-host-stop.py /opt/ime/host64
+ExecStart=/opt/ime/host/ime-host
+ExecStop=/usr/bin/python3 -I /usr/local/libexec/ime-host-stop.py /opt/ime/host
 
 KillMode=control-group
 TimeoutStopSec=20
@@ -627,6 +627,9 @@ InaccessiblePaths=/mnt /media /run/user
 ReadWritePaths=/opt/ime/.wine64
 RuntimeDirectory=ime
 
+# For WoW64 IMEs (32-bit PE32 via embedded memfd+mlock guest), raise memlock:
+# LimitMEMLOCK=64M
+
 [Install]
 WantedBy=multi-user.target
 ```
@@ -635,6 +638,8 @@ Key design choices:
 - **`DISPLAY=""`** — explicitly unset. The host uses `HWND_MESSAGE` windows; no display server needed at runtime.
 - **`ProtectSystem=strict`** — the entire filesystem is read-only except `ReadWritePaths`.
 - **`RuntimeDirectory=ime`** — creates `/run/ime` automatically for XDG runtime.
+- **`LimitMEMLOCK`** — WoW64 single-ELF locks its embedded PE32 guest image in memory (`memfd_create` + `mlock`); ensure the unit's `LimitMEMLOCK` (e.g. `64M`) covers it when serving 32-bit IMEs.
+- **Single-architecture bundles under relocated Wine** — if staging `host64/` (`BITS=64`) instead of the default dual `host/`, set `Environment="WINE_LIBDIR=/opt/wine-staging/lib/wine"`; for `host32/` (`BITS=32`), also set `LD_LIBRARY_PATH=/opt/wine-staging/lib/wine/x86_64-unix` and avoid `WINEARCH=win64`.
 
 ### Service Management
 
@@ -642,11 +647,11 @@ For an existing Winelib service, clear inherited stop commands with an empty `Ex
 
 ```bash
 sudo -u ime env WINEPREFIX=/opt/ime/.wine64 /usr/bin/python3 -I \
-  /usr/local/libexec/ime-host-stop.py /opt/ime/host64 \
+  /usr/local/libexec/ime-host-stop.py /opt/ime/host \
   --check "$(systemctl show ime64.service -p ControlGroup --value)"
 ```
 
-Confirm the reported PID owns the configured listeners. Do not replace the running bundle or change its paths before stopping. `MainPID` can be `start.exe`. On normal stop, the helper signals only the verified owner via pidfd and waits for exit before systemd cleans up Wine. On failure or timeout systemd may still kill the group and lose unsaved learning. Verify the journal and user files after stop; session destruction is not a save guarantee. This hook does not protect against crashes or power loss.
+Confirm the reported PID owns the configured listeners. Do not replace the running bundle or change its paths before stopping. On normal stop, the helper signals only the verified owner via pidfd and waits for exit before systemd cleans up Wine. On failure or timeout systemd may still kill the group and lose unsaved learning. Verify the journal and user files after stop; session destruction is not a save guarantee. This hook does not protect against crashes or power loss.
 
 ```bash
 sudo systemctl daemon-reload
