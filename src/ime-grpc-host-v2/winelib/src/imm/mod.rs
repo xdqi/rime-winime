@@ -127,6 +127,7 @@ impl Session {
             _sta: PhantomData,
         };
         session.activate()?;
+        tracing::debug!(tid, "IMM session opened");
         Ok(session)
     }
 

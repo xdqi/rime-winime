@@ -198,7 +198,7 @@ impl Editor {
 
     pub(super) fn defer_release(self: &Rc<Self>) {
         let ranges = self.live.borrow().iter().filter(|o| o.id == RANGE).count();
-        eprintln!("TSF retained document references after deactivation (ranges={ranges})");
+        tracing::warn!(ranges, "TSF retained document references after deactivation");
         self.detached.set(Some(self.clone()));
     }
 
@@ -218,7 +218,10 @@ impl Editor {
             live.retain(|o| o.extra.selection().is_none());
             let count = before - live.len();
             if count != 0 {
-                eprintln!("TSF disconnected selection anchors at document close (count={count})");
+                tracing::info!(
+                    count,
+                    "TSF disconnected selection anchors at document close"
+                );
             }
         }
     }

@@ -88,6 +88,15 @@ impl Args {
     }
 }
 
+fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("ime_winelib=info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
 pub fn run(argv: Vec<String>) -> Result<(), String> {
     let args = match Args::try_parse_from(argv) {
         Ok(args) => args,
@@ -97,7 +106,32 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
             return Ok(());
         }
     };
+    init_logging();
     let config = args.config()?;
+    match &config {
+        Config::Imm(path) => {
+            tracing::info!(backend = "imm", ime_path = %path, "starting IME host");
+        }
+        Config::Tsf {
+            clsid,
+            ui_less,
+            wine_compat,
+            dll,
+        } => {
+            let clsid = uuid::Uuid::from_u128(*clsid)
+                .braced()
+                .to_string()
+                .to_ascii_uppercase();
+            tracing::info!(
+                backend = "tsf",
+                tip_clsid = %clsid,
+                tip_dll = dll.as_deref().unwrap_or("<com>"),
+                ui_less,
+                wine_compat,
+                "starting IME host"
+            );
+        }
+    }
     let (queue, jobs) = Queue::new();
     let (ready, signal_ready) = oneshot::channel();
     let (done, drained) = oneshot::channel();

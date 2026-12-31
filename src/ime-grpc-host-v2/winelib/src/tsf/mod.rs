@@ -256,6 +256,13 @@ impl Session {
             if !session.host.state.has_sink() {
                 return Err("TIP did not register a key sink".into());
             }
+            tracing::debug!(
+                clsid = %uuid::Uuid::from_u128(clsid).braced().to_string().to_ascii_uppercase(),
+                ui_less,
+                wine_compat,
+                paste_target = session.paste.is_some(),
+                "TSF session opened"
+            );
             Ok(session)
         }
     }

@@ -75,6 +75,7 @@ impl RimeService for Service {
         let Reply::Opened(session) = self.call(Command::Open).await? else {
             return Err(UNEXPECTED.into());
         };
+        tracing::debug!(session_id = session, "rpc open_session");
         Ok(Response::new(OpenSessionResponse {
             session_id: self.ids.encode(session),
         }))
@@ -96,6 +97,13 @@ impl RimeService for Service {
         else {
             return Err(UNEXPECTED.into());
         };
+        tracing::debug!(
+            session_id = id,
+            accepted,
+            request_release,
+            expired = id == 0,
+            "rpc process_key"
+        );
         Ok(Response::new(ProcessKeyResponse {
             session_id: req.session_id,
             accepted,
@@ -109,12 +117,20 @@ impl RimeService for Service {
         request: Request<GetContextRequest>,
     ) -> Result<Response<GetContextResponse>, Status> {
         let session_id = request.into_inner().session_id;
-        let Reply::Context(context) = self
-            .call(Command::Context(self.ids.decode(&session_id)))
-            .await?
-        else {
+        let id = self.ids.decode(&session_id);
+        let Reply::Context(context) = self.call(Command::Context(id)).await? else {
             return Err(UNEXPECTED.into());
         };
+        tracing::debug!(
+            session_id = id,
+            composing = context
+                .composition
+                .as_ref()
+                .is_some_and(|c| !c.preedit.is_empty()),
+            candidates = context.menu.as_ref().map_or(0, |m| m.candidates.len()),
+            page_no = context.menu.as_ref().map_or(0, |m| m.page_no),
+            "rpc get_context"
+        );
         Ok(Response::new(GetContextResponse {
             session_id,
             context: Some(context.into()),
@@ -126,12 +142,16 @@ impl RimeService for Service {
         request: Request<GetCommitRequest>,
     ) -> Result<Response<GetCommitResponse>, Status> {
         let session_id = request.into_inner().session_id;
-        let Reply::Commit(text) = self
-            .call(Command::Commit(self.ids.decode(&session_id)))
-            .await?
-        else {
+        let id = self.ids.decode(&session_id);
+        let Reply::Commit(text) = self.call(Command::Commit(id)).await? else {
             return Err(UNEXPECTED.into());
         };
+        tracing::debug!(
+            session_id = id,
+            has_commit = text.is_some(),
+            commit_bytes = text.as_ref().map_or(0, String::len),
+            "rpc get_commit"
+        );
         Ok(Response::new(GetCommitResponse {
             session_id,
             has_commit: text.is_some(),
@@ -143,11 +163,9 @@ impl RimeService for Service {
         &self,
         request: Request<DestroySessionRequest>,
     ) -> Result<Response<DestroySessionResponse>, Status> {
-        let success = self
-            .flag(Command::Close(
-                self.ids.decode(&request.into_inner().session_id),
-            ))
-            .await?;
+        let id = self.ids.decode(&request.into_inner().session_id);
+        let success = self.flag(Command::Close(id)).await?;
+        tracing::debug!(session_id = id, success, "rpc destroy_session");
         Ok(Response::new(DestroySessionResponse { success }))
     }
 
@@ -158,9 +176,9 @@ impl RimeService for Service {
         let req = request.into_inner();
         let index = u32::try_from(req.index)
             .map_err(|_| Status::invalid_argument("negative candidate index"))?;
-        let success = self
-            .flag(Command::Select(self.ids.decode(&req.session_id), index))
-            .await?;
+        let id = self.ids.decode(&req.session_id);
+        let success = self.flag(Command::Select(id, index)).await?;
+        tracing::debug!(session_id = id, index, success, "rpc select_candidate");
         Ok(Response::new(SelectCandidateResponse { success }))
     }
 }

@@ -130,7 +130,7 @@ impl Worker {
                     }
                 };
                 let result = session.execute(command).map_err(|e| {
-                    eprintln!("IME operation failed: {e}");
+                    tracing::warn!("IME operation failed: {e}");
                     Error::Rejected
                 });
                 if tx.send(result).is_err() {
@@ -211,7 +211,7 @@ impl Engine {
             }
         }
         Worker::start(self.config.clone()).map_err(|e| {
-            eprintln!("IME session startup failed: {e}");
+            tracing::error!("IME session startup failed: {e}");
             Error::Failed
         })
     }
@@ -220,23 +220,31 @@ impl Engine {
         match command {
             Command::Open => {
                 if self.sessions.len() >= 32 {
+                    tracing::warn!("IME session limit reached");
                     return Err(Error::Failed);
                 }
                 let id = self.next;
                 self.next = id.checked_add(1).ok_or(Error::Terminal)?;
                 let worker = self.acquire()?;
                 self.sessions.insert(id, worker);
+                tracing::debug!(session_id = id, active = self.sessions.len(), "opened IME session");
                 Ok(Reply::Opened(id))
             }
             Command::Close(id) => {
                 if let Some(worker) = self.sessions.remove(&id) {
                     match worker.call(command) {
-                        Ok(Reply::Flag(true)) => self.idle.push(worker),
+                        Ok(Reply::Flag(true)) => {
+                            self.idle.push(worker);
+                            tracing::debug!(session_id = id, idle = self.idle.len(), "parked IME session");
+                        }
                         Err(Error::Terminal) => {
                             let _ = worker.stop();
                             return Err(Error::Terminal);
                         }
-                        _ => worker.stop()?,
+                        _ => {
+                            worker.stop()?;
+                            tracing::debug!(session_id = id, "closed IME session");
+                        }
                     }
                 }
                 Ok(Reply::Flag(true))

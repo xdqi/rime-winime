@@ -16,6 +16,8 @@ prost = "0.13"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tonic = { version = "0.12", features = ["transport"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "smallvec"] }
 uuid = { version = "1", features = ["v4"] }
 # Constants only. All function calls use the selected Winelib ABI.
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
