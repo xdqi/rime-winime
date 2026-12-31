@@ -20,11 +20,15 @@ static DESKTOP: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 pub enum Config {
-    Imm(String),
+    Imm {
+        path: String,
+        show_window: bool,
+    },
     Tsf {
         clsid: u128,
         ui_less: bool,
         wine_compat: bool,
+        show_window: bool,
         dll: Option<String>,
     },
 }
@@ -36,13 +40,16 @@ enum Session {
 impl Session {
     fn open(config: Config) -> Result<Self, String> {
         match config {
-            Config::Imm(path) => imm::Session::open(&path).map(Box::new).map(Self::Imm),
+            Config::Imm { path, show_window } => imm::Session::open(&path, show_window)
+                .map(Box::new)
+                .map(Self::Imm),
             Config::Tsf {
                 clsid,
                 ui_less,
                 wine_compat,
+                show_window,
                 dll,
-            } => tsf::Session::open(clsid, ui_less, dll.as_deref(), wine_compat)
+            } => tsf::Session::open(clsid, ui_less, dll.as_deref(), wine_compat, show_window)
                 .map(Box::new)
                 .map(Self::Tsf),
         }

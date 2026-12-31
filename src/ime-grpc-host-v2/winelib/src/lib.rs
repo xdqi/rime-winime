@@ -82,6 +82,10 @@ mod tip {
 const HWND_MESSAGE: w::HWND = winelib::wow64::Handle(-3isize as usize);
 #[cfg(all(not(test), not(winelib_target = "wow64")))]
 const HWND_MESSAGE: w::HWND = -3isize as w::HWND;
+#[cfg(all(not(test), winelib_target = "wow64"))]
+const HWND_TOPMOST: w::HWND = winelib::wow64::Handle(-1isize as usize);
+#[cfg(all(not(test), not(winelib_target = "wow64")))]
+const HWND_TOPMOST: w::HWND = -1isize as w::HWND;
 
 #[cfg(not(test))]
 #[winelib::main]

@@ -21,8 +21,12 @@ const IMN_SETCONVERSIONMODE: usize = 6;
 const IMN_SETOPENSTATUS: usize = 8;
 const IME_CMODE_NATIVE: u32 = 1;
 const IACE_DEFAULT: u32 = 0x10;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const WS_CHILD: u32 = 0x4000_0000;
+const SW_SHOW: i32 = 5;
+const SWP_SHOWWINDOW: u32 = 0x0040;
 
-use crate::HWND_MESSAGE;
+use crate::{HWND_MESSAGE, HWND_TOPMOST};
 
 // The generated loader pins the DLL even if resolution fails. Cache the
 // binding and inquiry once per host, not one LoadLibrary reference per client.
@@ -68,7 +72,9 @@ pub(crate) struct Session {
     class: mem::ZString<u16>,
     instance: w::HINSTANCE,
     window: w::HWND,
+    target: w::HWND,
     himc: w::HIMC,
+    show_window: bool,
     selected: bool,
     // In mixed mode even short-lived PE output buffers must be low owners.
     message: mem::Box<w::MSG>,
@@ -81,7 +87,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn open(path: &str) -> Result<Self, String> {
+    pub(crate) fn open(path: &str, show_window: bool) -> Result<Self, String> {
         let api = library(path)?;
         let instance = unsafe { w::GetModuleHandleW(ptr::null()) };
         if instance.is_null() {
@@ -116,7 +122,9 @@ impl Session {
             class,
             instance,
             window: Default::default(),
+            target: Default::default(),
             himc: Default::default(),
+            show_window,
             selected: false,
             message,
             translated,
@@ -127,7 +135,7 @@ impl Session {
             _sta: PhantomData,
         };
         session.activate()?;
-        tracing::debug!(tid, "IMM session opened");
+        tracing::debug!(tid, show_window, "IMM session opened");
         Ok(session)
     }
 
@@ -143,17 +151,37 @@ impl Session {
     }
 
     fn activate(&mut self) -> Result<(), String> {
+        let title = if self.show_window {
+            Some(mem::wstr("ImeHostWindow").map_err(allocation)?)
+        } else {
+            None
+        };
+        let edit_class = if self.show_window {
+            Some(mem::wstr("EDIT").map_err(allocation)?)
+        } else {
+            None
+        };
+        let empty = if self.show_window {
+            Some(mem::wstr("").map_err(allocation)?)
+        } else {
+            None
+        };
         unsafe {
+            let (style, parent) = if self.show_window {
+                (WS_VISIBLE, Default::default())
+            } else {
+                (0, HWND_MESSAGE)
+            };
             self.window = w::CreateWindowExW(
                 0,
                 self.class.as_ptr(),
-                ptr::null(),
-                0,
+                title.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                style,
                 0,
                 0,
                 800,
                 600,
-                HWND_MESSAGE,
+                parent,
                 Default::default(),
                 self.instance,
                 ptr::null_mut(),
@@ -161,13 +189,54 @@ impl Session {
             if self.window.is_null() {
                 return Err(last_error("CreateWindowExW"));
             }
+            self.target = if self.show_window {
+                let child = w::CreateWindowExW(
+                    0,
+                    edit_class.as_ref().unwrap().as_ptr(),
+                    empty.as_ref().unwrap().as_ptr(),
+                    WS_CHILD | WS_VISIBLE,
+                    0,
+                    0,
+                    8,
+                    8,
+                    self.window,
+                    Default::default(),
+                    self.instance,
+                    ptr::null_mut(),
+                );
+                if child.is_null() {
+                    self.window
+                } else {
+                    child
+                }
+            } else {
+                self.window
+            };
             self.himc = w::ImmCreateContext();
             if self.himc.is_null() {
                 return Err("ImmCreateContext failed".into());
             }
             messages::attach(self.window, self.himc)?;
+            if self.target != self.window {
+                w::ImmAssociateContext(self.target, self.himc);
+                w::ImmAssociateContextEx(self.target, self.himc, 0);
+            }
             w::ImmAssociateContext(self.window, self.himc);
             w::ImmAssociateContextEx(self.window, self.himc, 0);
+            if self.show_window {
+                w::ShowWindow(self.window, SW_SHOW);
+                w::SetWindowPos(
+                    self.window,
+                    HWND_TOPMOST,
+                    -32000,
+                    -32000,
+                    8,
+                    8,
+                    SWP_SHOWWINDOW,
+                );
+                w::SetForegroundWindow(self.window);
+                w::SetFocus(self.target);
+            }
             if self.api.ImeSelect(self.id(), 1) == 0 {
                 return Err("ImeSelect(TRUE) failed".into());
             }
@@ -211,6 +280,9 @@ impl Drop for Session {
             }
             if !self.himc.is_null() {
                 messages::detach(self.window);
+                if !self.target.is_null() && self.target != self.window {
+                    w::ImmAssociateContextEx(self.target, Default::default(), IACE_DEFAULT);
+                }
                 w::ImmAssociateContextEx(self.window, Default::default(), IACE_DEFAULT);
                 w::ImmDestroyContext(self.himc);
             }

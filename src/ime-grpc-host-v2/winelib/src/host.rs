@@ -50,22 +50,23 @@ struct Args {
     /// Enable the native x64 Wine factories for WeType or Google Japanese Input.
     #[arg(long, env = "GRPC_TSF_WINE_COMPAT")]
     tsf_wine_compat: bool,
+    /// Show the host window on a private desktop. Headless Wine TSF can capture pastes without it.
     #[arg(long, env = "GRPC_SHOW_WINDOW")]
     show_window: bool,
 }
 
 impl Args {
     fn config(&self) -> Result<Config, String> {
-        if self.show_window {
-            return Err("direct host requires headless mode; visible UI is not enabled".into());
-        }
         match self.ime_type {
             Backend::Imm if self.tsf_wine_compat => Err("--tsf-wine-compat requires TSF".into()),
             Backend::Imm => {
                 if !crate::tsf::registry::is_absolute_windows_path(&self.ime_path) {
                     return Err("expected a trusted absolute Windows path".to_owned());
                 }
-                Ok(Config::Imm(self.ime_path.clone()))
+                Ok(Config::Imm {
+                    path: self.ime_path.clone(),
+                    show_window: self.show_window,
+                })
             }
             Backend::Tsf => {
                 let resolved = crate::tsf::registry::resolve_tip(
@@ -77,6 +78,7 @@ impl Args {
                     clsid: resolved.clsid,
                     ui_less: self.tsf_ui_less,
                     wine_compat: self.tsf_wine_compat,
+                    show_window: self.show_window,
                     dll: resolved.dll,
                 })
             }
@@ -105,13 +107,14 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
     init_logging();
     let config = args.config()?;
     match &config {
-        Config::Imm(path) => {
-            tracing::info!(backend = "imm", ime_path = %path, "starting IME host");
+        Config::Imm { path, show_window } => {
+            tracing::info!(backend = "imm", ime_path = %path, show_window, "starting IME host");
         }
         Config::Tsf {
             clsid,
             ui_less,
             wine_compat,
+            show_window,
             dll,
         } => {
             tracing::info!(
@@ -120,6 +123,7 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
                 tip_dll = dll.as_deref().unwrap_or("<com>"),
                 ui_less,
                 wine_compat,
+                show_window,
                 "starting IME host"
             );
         }

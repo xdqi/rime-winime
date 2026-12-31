@@ -160,6 +160,7 @@ impl Session {
         ui_less: bool,
         dll: Option<&str>,
         wine_compat: bool,
+        show_window: bool,
     ) -> Result<Self, String> {
         if wine_compat && (!cfg!(winelib_target = "x86_64") || !matches!(clsid, WETYPE | GOOGLE_JA))
         {
@@ -202,7 +203,7 @@ impl Session {
                 langbar::system_menu::install(&host.state.langbar)
                     .map_err(|hr| format!("TSF system menu: {hr:#x}"))?;
             }
-            let paste = paste::Target::open()?;
+            let paste = paste::Target::open(show_window)?;
             // Install the teardown guard before calling into the TIP. Even a
             // failed ActivateEx can leave subscriptions on the manager.
             let client = activation.client;
@@ -216,8 +217,8 @@ impl Session {
                 _factories: None,
                 native: None,
                 focused: false,
-                // Same narrow UI-less profile as win_tsf::tip_policy::reusable_sta.
-                reusable: ui_less && clsid == SOGOU,
+                // Same narrow headless UI-less profile as win_tsf::tip_policy::reusable_sta.
+                reusable: !show_window && ui_less && !wine_compat && clsid == SOGOU,
                 release_pending: false,
                 editor,
                 paste,
@@ -257,10 +258,16 @@ impl Session {
             if !session.host.state.has_sink() {
                 return Err("TIP did not register a key sink".into());
             }
+            if show_window {
+                if let Some(paste) = &session.paste {
+                    paste.show_and_focus();
+                }
+            }
             tracing::debug!(
                 clsid = %registry::format_guid(clsid),
                 ui_less,
                 wine_compat,
+                show_window,
                 paste_target = session.paste.is_some(),
                 "TSF session opened"
             );
@@ -611,7 +618,7 @@ impl Session {
         if self.native.is_some() || !self.host.state.ui.is_empty() || !self.editor.balanced() {
             return false;
         }
-        let Ok(Some(target)) = paste::Target::open() else {
+        let Ok(Some(target)) = paste::Target::open(false) else {
             return false;
         };
         self.paste = Some(target);
