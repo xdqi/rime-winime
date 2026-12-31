@@ -10,7 +10,7 @@ import time
 
 ADDRESS = ("127.0.0.1", 50051)
 EXE = Path("/app/host.exe").is_file()
-IMAGES = ["/app/host.exe"] if EXE else ["/app/ime_winelib.exe.so"]
+IMAGES = ["/app/host.exe"] if EXE else ["/app/ime_winelib_x64.dll"]
 
 
 def prepare():

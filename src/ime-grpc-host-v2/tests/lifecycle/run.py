@@ -13,13 +13,18 @@ def x64_pe(path):
         return f.read(6) == b"PE\0\0\x64\x86"
 
 
+def elf64(path):
+    with path.open("rb") as f:
+        return f.read(5) == b"\x7fELF\x02"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", type=Path, required=True, help="inactive, provisioned test prefix")
     parser.add_argument("--wine-root", type=Path, required=True, help="self-contained Wine installation")
     parser.add_argument("--client", type=Path, required=True, help="Linux test_grpc_candidates executable")
     host = parser.add_mutually_exclusive_group(required=True)
-    host.add_argument("--bundle", type=Path, help="host64 Winelib directory")
+    host.add_argument("--bundle", type=Path, help="unified host or host64 single-ELF Winelib directory")
     host.add_argument("--exe", type=Path, help="standalone x64 Windows host")
     args = parser.parse_args()
     prefix = args.prefix.resolve(strict=True)
@@ -56,16 +61,21 @@ def main():
     mounts = {"/app/client": args.client,
               "/app/supervisor.py": Path(__file__).with_name("supervisor.py")}
     if args.bundle:
-        for name in ("ime-host", "ime_winelib.exe", "ime_winelib.exe.so"):
+        for name in ("ime-host", "ime_winelib_x64.dll"):
             mounts["/app/" + name] = args.bundle / name
+        wow64 = args.bundle / "ime_winelib_wow64.dll"
+        if wow64.exists():
+            mounts["/app/ime_winelib_wow64.dll"] = wow64
     else:
         mounts["/app/host.exe"] = args.exe
     for dest, src in mounts.items():
         if not src.is_file():
             parser.error(f"not a regular file: {src}")
-        if dest.endswith((".dll", "/host.exe")) and not x64_pe(src):
+        if dest == "/app/host.exe" and not x64_pe(src):
             parser.error(f"not an x64 PE: {src}")
-        if dest in ("/app/client", "/app/ime-host", "/app/ime_winelib.exe") and not os.access(src, os.X_OK):
+        if dest.endswith(".dll") and not elf64(src):
+            parser.error(f"not an ELF64 host payload: {src}")
+        if dest in ("/app/client", "/app/ime-host", "/app/ime_winelib_x64.dll", "/app/ime_winelib_wow64.dll") and not os.access(src, os.X_OK):
             parser.error(f"not executable: {src}")
         command += ["--ro-bind", str(src.resolve(strict=True)), dest]
     for key, value in {
