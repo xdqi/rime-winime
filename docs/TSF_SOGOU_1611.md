@@ -8,7 +8,7 @@ For a dedicated x64 Wine service, see the [offline runtime, optional settings an
 
 1. 在隔离网络、独立显示器（例如 Xvfb）和新建的 64 位 Wine 前缀中使用官方安装包。测试环境使用中文 locale，仅允许 loopback，未复用旧版搜狗的数据。测试安装包 SHA-256 为 `dd07708de02883dc155cccb7bc61f44bd9bdad635bc7ae87930b7f804891d743`。不分发输入法二进制。
 2. 原版 Wine 的 `RegisterProfile` 尚未实现，安装程序可能报错后回滚 TSF 注册。确认 `C:\windows\system32\SogouTSF.ime` 为 x64、版本正确，配套程序和词库均已安装。版本目录里的 32 位 `SogouTSF.dll` 是语言栏组件，不能替代 TIP。
-3. Prepare the [Linux host](SETUP_AND_USAGE.md#1-build-the-linux-host) in `src/ime-grpc-host-v2` and mount the full `target/host64` bundle at `/app` in the isolated namespace. Use one provisioned prefix and endpoint per engine. Earlier EXE results do not imply Winelib coverage for all versions.
+3. Prepare the [Linux host](SETUP_AND_USAGE.md#1-build-the-linux-host) in `src/ime-grpc-host-v2` and mount the full `target/host` (or `make BITS=64` `target/host64`) single-ELF bundle at `/app` in the isolated namespace. Use one provisioned prefix and endpoint per engine. Earlier EXE results do not imply Winelib coverage for all versions.
 
 ```sh
 make

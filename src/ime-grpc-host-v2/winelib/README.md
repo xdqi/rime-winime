@@ -2,10 +2,13 @@
 
 Run `make prepare` from the parent directory before invoking Cargo, including for metadata and formatting. Follow the [build guide](../../../docs/SETUP_AND_USAGE.md#1-build-the-linux-host) for required inputs. The [preparation script](../scripts/prepare-winelib) uses an unmodified archive of winelib-rs `67f970ff8c7ccde6b18594d9066dd3fea90fdd4c`, including upstream COM projections. It does not modify the checkout. Preserve the stamp and generated source together in the ignored host `target/winelib-rs` directory, independent of `CARGO_TARGET_DIR`. If inputs change, inspect and move the old directory aside. Do not mix CLI, bindings, runtime or launcher versions.
 
-| Make target | Rust host / PE view | Required files beside `ime-host` |
+| Make target | Rust host / PE view | Bundle directory and required files beside `ime-host` |
 |---|---|---|
-| `make` | ELF64 / x86_64 native | `ime_winelib.exe` script and `ime_winelib.exe.so` |
-| `make BITS=32` | ELF64 / i386 via WoW64 mixed | `i386-windows/ime_winelib.exe`, `i386-windows/winelib_bridge.dll`, `x86_64-unix/winelib_bridge.so` and `.winelib-files` |
+| `make` (`BITS=all`) | ELF64 / x86_64 native + WoW64 mixed (single-ELF) | `target/host/`: `ime_winelib_x64.dll` and `ime_winelib_wow64.dll` |
+| `make BITS=64` | ELF64 / x86_64 native (single-ELF) | `target/host64/`: `ime_winelib_x64.dll` |
+| `make BITS=32` | ELF64 / i386 via WoW64 mixed (single-ELF) | `target/host32/`: `ime_winelib_wow64.dll` |
+
+Each single-ELF image contains IMM, TSF and TIP support (`--tsf-wine-compat` remains native x64 only). `ime-host` selects `ime_winelib_x64.dll` or `ime_winelib_wow64.dll` from explicit `--arch` / `GRPC_IME_ARCH`, target DLL PE machine headers (with `system32` -> `syswow64` fallback), or Wine registry CLSID views, and fails closed on conflicts or ambiguity. It derives `WINE_LIBDIR` (and `LD_LIBRARY_PATH` for WoW64) from `WINE_LIBDIR`, `WINELOADER`, or `wine` on `PATH`. Both single-ELF targets require a 64-bit / `WINEARCH=wow64` prefix; WoW64 single-ELF also requires `/proc`, `memfd_create`, `MAP_32BIT` and sufficient `RLIMIT_MEMLOCK` for its embedded PE32 guest.
 
 The PE32 bridge dispatches generated Win32 calls and COM slots, not project-specific IME commands. Native calls use the PE32+ ABI. Both share [TSF](src/tsf/mod.rs), [IMM](src/imm/mod.rs), [session ownership](src/engine.rs) and the Linux RPC path. No `ime_companion.dll`, v1 snapshots or `--serve DLL` argument. The old [snapshot control](../winelib-control/README.md) is an independent workspace. `make exe` builds a different, TCP-only host.
 
@@ -18,11 +21,12 @@ for target in x86_64 wow64; do
   WINELIB_TARGET=$target cargo clippy --manifest-path winelib/Cargo.toml --frozen --all-targets -- -D warnings || exit 1
   WINELIB_TARGET=$target cargo test --manifest-path winelib/Cargo.toml --frozen --lib || exit 1
 done
+python3 -I tests/test_ime_host_scripts.py -v
 ```
 
 The unit tests exercise owned policy and transport, not live Win32 calls. For real input use an offline disposable prefix, a private desktop and clipboard, and an isolated listener. Check `ime-host` startup, the owner's mapped modules and IME width, candidate text, release requests, commits, session separation, TERM and private Wine server exit. Validate both registered activation and `--tip-dll` without registration. A missing DLL must fail before listening.
 
-For [standalone TSF controls](src/tsf/controls.rs), build with `IME_TSF_CONTROLS=1 make` or `IME_TSF_CONTROLS=1 make BITS=32`. Run the resulting `ime-host --check-tsf` in an isolated headless Wine prefix and require both `TSF controls: PASS` and exit zero. This uses Wine COM, a real document manager, and scripted sinks and candidate lists, not a vendor TIP or RPC server. It checks asynchronous editing and cancellation, ACP and composition views, property values, selection range ownership, event order, preserved-key registration and removal, language-bar enumeration, the x64 system menu and native selection without keyboard replay. Keep the test bundles separate. Rebuild **without** `IME_TSF_CONTROLS` before real-IME tests or packaging. The [independent probes](../tests/tsf-probes/) are separate applications.
+For [standalone TSF controls](src/tsf/controls.rs), build with `IME_TSF_CONTROLS=1 make` (or `BITS=64` / `BITS=32`). Run `ime-host --arch win64 --check-tsf` and `ime-host --arch wow64 --check-tsf` (omit `--arch` on single-arch `host64`/`host32` bundles) in an isolated headless 64-bit / `WINEARCH=wow64` Wine prefix and require both `TSF controls: PASS` and exit zero. This uses Wine COM, a real document manager, and scripted sinks and candidate lists, not a vendor TIP or RPC server. It checks asynchronous editing and cancellation, ACP and composition views, property values, selection range ownership, event order, preserved-key registration and removal, language-bar enumeration, the x64 system menu and native selection without keyboard replay. Keep the test bundles separate. Rebuild **without** `IME_TSF_CONTROLS` before real-IME tests or packaging. The [independent probes](../tests/tsf-probes/) are separate applications.
 
 ## Direct TSF scope
 

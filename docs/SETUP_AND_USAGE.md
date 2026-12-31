@@ -41,9 +41,9 @@ For 64-bit IMEs: place in Wine's `C:\Windows\system32\` inside a 64-bit prefix.
 
 ### 1. Build the Linux host
 
-The default Linux host in this tree uses **direct Winelib**. Both packages run ELF64 Rust. `BITS=64` calls a PE32+ IME natively. `BITS=32` uses Wine WoW64 with the generated PE32 dispatcher and ELF64 bridge, not Linux multilib or an i686 Rust host. Neither package uses `ime_companion.dll` or the private snapshot ABI. Keep the [separate control](../src/ime-grpc-host-v2/winelib-control/README.md) out of the package and its build directory.
+The default Linux host in this tree uses **direct Winelib single-ELF packaging** (`cargo-winelib build --single-elf`). Both payloads run ELF64 Rust and include IMM, TSF and TIP support (`--tsf-wine-compat` remains x64-only): `ime_winelib_x64.dll` calls a PE32+ IME natively, and `ime_winelib_wow64.dll` runs Wine WoW64 via an embedded PE32 guest (`memfd` + `mlock`), not Linux multilib or an i686 Rust host. Neither package uses `ime_companion.dll` or the private snapshot ABI. Keep the [separate control](../src/ime-grpc-host-v2/winelib-control/README.md) out of the package and its build directory.
 
-Use Rust 1.94+, GNU Make, Git, `protoc`, Wine development tools and Unix import archives from one installation. WoW64 also needs i686 MinGW-w64. From `src/ime-grpc-host-v2`, point `WINELIB_RS` at a trusted local [winelib-rs](https://github.com/xdqi/winelib-rs) repository containing commit `67f970ff8c7ccde6b18594d9066dd3fea90fdd4c`. `make prepare` archives that commit under `target/winelib-rs`. COM support is upstream; no local patch or experimental worktree is required. It never checks out or updates the input repository. Do not edit that generated tree. Inspect and move stale output aside before rebuilding.
+Use Rust 1.94+, GNU Make, Git, `protoc`, Wine development tools and Unix import archives from one installation. WoW64 also needs i686 MinGW-w64 (and at runtime `/proc`, `memfd_create`, `MAP_32BIT` and sufficient `RLIMIT_MEMLOCK` for the embedded PE32 image). From `src/ime-grpc-host-v2`, point `WINELIB_RS` at a trusted local [winelib-rs](https://github.com/xdqi/winelib-rs) repository containing commit `67f970ff8c7ccde6b18594d9066dd3fea90fdd4c`. `make prepare` archives that commit under `target/winelib-rs`. COM support is upstream; no local patch or experimental worktree is required. It never checks out or updates the input repository. Do not edit that generated tree. Inspect and move stale output aside before rebuilding.
 
 ```bash
 export WINELIB_RS=/absolute/path/to/winelib-rs
@@ -53,11 +53,12 @@ make prepare
 # Cache all locked dependencies on a build machine before frozen builds.
 cargo fetch --locked --manifest-path target/winelib-rs/Cargo.toml
 cargo fetch --locked --manifest-path winelib/Cargo.toml
-make                  # target/host64/
-# make BITS=32        # target/host32/
+make                  # target/host/ (unified: ime_winelib_x64.dll + ime_winelib_wow64.dll + ime-host)
+# make BITS=64        # target/host64/ (x64 single-ELF only)
+# make BITS=32        # target/host32/ (WoW64 single-ELF only)
 ```
 
-The [Makefile](../src/ime-grpc-host-v2/Makefile) builds its CLI from the same prepared sources. Use an absolute `CARGO_TARGET_DIR` to move build products and packages; preparation still uses the fixed path above. Build outside live service directories. Copy the **whole** [bundle](../src/ime-grpc-host-v2/winelib/README.md) as a unit. The [launcher](../src/ime-grpc-host-v2/scripts/ime-host) expects an absolute `WINEPREFIX` for a provisioned dedicated prefix. Run matching Wine on `PATH` or set `WINELOADER` to its absolute executable. The launcher does not create a sandbox or select another engine on failure.
+The [Makefile](../src/ime-grpc-host-v2/Makefile) builds its CLI from the same prepared sources and refuses to mix legacy multi-file and single-ELF files in the output directory. Use an absolute `CARGO_TARGET_DIR` to move build products and packages; preparation still uses the fixed path above. Build outside live service directories. Copy the **whole** [bundle](../src/ime-grpc-host-v2/winelib/README.md) as a unit. The [launcher](../src/ime-grpc-host-v2/scripts/ime-host) expects an absolute `WINEPREFIX` for a provisioned dedicated 64-bit / `WINEARCH=wow64` prefix, selects `ime_winelib_x64.dll` or `ime_winelib_wow64.dll` from `--arch` / `GRPC_IME_ARCH`, PE headers or registry CLSID views (failing closed on conflicts or ambiguity), and derives `WINE_LIBDIR` (plus `LD_LIBRARY_PATH` for WoW64) from `WINE_LIBDIR`, `WINELOADER`, or `wine` on `PATH`. The launcher does not create a sandbox or select another engine on failure.
 
 For manual TCP rollback, stop the host, wait for its listener and private prefix to be released, and explicitly reopen clients. `cargo fetch --locked` then `make exe` builds `target/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe`; use `make exe BITS=32` for `i686-pc-windows-gnu`. Run it via `wine` with the same IME options. Plain `cargo build --release` on Linux still builds the native librime test backend, not a Windows IME host. No installer, service or prefix is migrated automatically.
 
@@ -257,6 +258,7 @@ exec /path/to/host64/ime-host \
 
 | Flag | Env Variable | Default | Description |
 |---|---|---|---|
+| `--arch` | `GRPC_IME_ARCH` | auto | `ime-host` launcher only (stripped before exec): `win64`/`x64`/`x86_64`/`64` or `wow64`/`win32`/`x86`/`32`; overrides automatic PE/CLSID selection in unified single-ELF bundles |
 | `--bind` | `GRPC_BIND_ADDR` | `127.0.0.1:50051` | gRPC listen address |
 | `--ime-heap` | `GRPC_IME_HEAP` | `auto` | Legacy companion control only. `off`, `auto` (currently native), or an explicit experimental cutoff in bytes: `16`, `40`, `64`, `128`, `256`. |
 | `--ime-type` | `GRPC_IME_TYPE` | `imm` | Select `imm` or `tsf` at startup |
@@ -716,7 +718,7 @@ make
 cargo test --frozen --test test_grpc_candidates --no-run
 # Use the exact Linux test executable printed by the previous command.
 python3 -I tests/lifecycle/run.py --prefix "${test_prefix:?}" --wine-root "${WINELIB_WINE_ROOT:?}" \
-  --client "${test_client:?}" --bundle "${CARGO_TARGET_DIR:-target}/host64"
+  --client "${test_client:?}" --bundle "${CARGO_TARGET_DIR:-target}/host"  # or host64
 # To test the fallback, run make exe and replace --bundle and its argument with:
 # --exe "${CARGO_TARGET_DIR:-target}/x86_64-pc-windows-gnu/release/ime-grpc-host-v2.exe"
 ```

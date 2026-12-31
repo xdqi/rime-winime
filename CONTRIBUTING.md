@@ -36,7 +36,7 @@ cargo test-win64 --locked --no-run
 
 With the Rust dependencies cached, run `make lint-windows` and `make lint-windows BITS=32` from the same directory. These treat warnings as errors in the Windows host, tests, TSF-only library and companion workspace. They do not run Wine. For the [real lifecycle tests](docs/SETUP_AND_USAGE.md#isolated-lifecycle-regressions), use a separate test prefix, never the running service.
 
-For the Linux bundle, follow the [Winelib build](docs/SETUP_AND_USAGE.md#1-build-the-linux-host) and run `make prepare` before any direct Cargo checks. Run the [direct tests and Clippy](src/ime-grpc-host-v2/winelib/README.md#verification), `make` and `make BITS=32` for the relevant targets. Explicit EXE builds remain available with `make exe` and `make exe BITS=32`.
+For the Linux bundle, follow the [Winelib build](docs/SETUP_AND_USAGE.md#1-build-the-linux-host) and run `make prepare` before any direct Cargo checks. Run the [direct tests and Clippy](src/ime-grpc-host-v2/winelib/README.md#verification), `python3 -I tests/test_ime_host_scripts.py -v`, and `make` (plus `make BITS=64` / `make BITS=32` for single-architecture single-ELF bundles) for the relevant targets. Explicit EXE builds remain available with `make exe` and `make exe BITS=32`.
 
 Native linking requires librime. With dependencies cached, `--frozen` also prevents Cargo downloads. A build is not an IME regression run. For real tests use the [isolated test instructions](docs/SETUP_AND_USAGE.md#running-tests). Do not run a blanket test command against a production prefix or listener.
 
