@@ -120,6 +120,114 @@ class ImeHostLauncherTests(unittest.TestCase):
         )
         self.assertEqual(payload.name, "ime_winelib_wow64.dll")
 
+    def test_auto_selects_tsf_by_tip_name_and_basename_dll(self):
+        (self.prefix / "system.reg").write_text(
+            "WINE REGISTRY Version 2\n\n"
+            "[Software\\\\Microsoft\\\\CTF\\\\TIP\\\\{E7EA138E-69F8-11D7-A6EA-00065B844310}\\\\Category] 1\n"
+            "[Software\\\\Classes\\\\CLSID\\\\{E7EA138E-69F8-11D7-A6EA-00065B844310}] 1\n"
+            '@="\\x641c\\x72d7\\x62fc\\x97f3\\x8f93\\x5165\\x6cd5"\n'
+            "[Software\\\\Classes\\\\CLSID\\\\{E7EA138E-69F8-11D7-A6EA-00065B844310}\\\\InProcServer32] 1\n"
+            '@=str(2):"%SystemRoot%\\\\system32\\\\SogouTSF.ime"\n'
+            "[Software\\\\Microsoft\\\\CTF\\\\TIP\\\\{11111111-2222-3333-4444-555555555555}\\\\LanguageProfile\\\\0x00000804\\\\{22222222-3333-4444-5555-666666666666}] 1\n"
+            '"Description"="Legacy 32-bit Input"\n'
+            "[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{11111111-2222-3333-4444-555555555555}\\\\InProcServer32] 1\n"
+            '@="C:\\\\windows\\\\syswow64\\\\LegacyTip.ime"\n',
+            encoding="utf-8",
+        )
+
+        # CJK --tip-name from CLSID fallback + REG_EXPAND_SZ -> x64
+        payload, args, _ = ime_host.resolve_launch(
+            self.bundle,
+            ["--ime-type", "tsf", "--tip-name", "搜狗"],
+            self.base_env,
+        )
+        self.assertEqual(payload.name, "ime_winelib_x64.dll")
+        self.assertEqual(args, ["--ime-type", "tsf", "--tip-name", "搜狗"])
+
+        # LanguageProfile description only in WoW64 -> wow64
+        payload, _, _ = ime_host.resolve_launch(
+            self.bundle,
+            ["--ime-type", "tsf", "--tip-name", "legacy 32-bit"],
+            self.base_env,
+        )
+        self.assertEqual(payload.name, "ime_winelib_wow64.dll")
+
+        # Basename --tip-dll resolves via registry without touching filesystem
+        payload, _, _ = ime_host.resolve_launch(
+            self.bundle,
+            ["--ime-type", "tsf", "--tip-dll", "SogouTSF.ime"],
+            self.base_env,
+        )
+        self.assertEqual(payload.name, "ime_winelib_x64.dll")
+
+        payload, _, _ = ime_host.resolve_launch(
+            self.bundle,
+            ["--ime-type", "tsf", "--tip-dll", "legacytip.ime"],
+            self.base_env,
+        )
+        self.assertEqual(payload.name, "ime_winelib_wow64.dll")
+
+        # Explicit --arch with basename --tip-dll does not fail PE cross-check
+        payload, _, _ = ime_host.resolve_launch(
+            self.bundle,
+            ["--arch", "win64", "--ime-type", "tsf", "--tip-dll", "SogouTSF.ime"],
+            self.base_env,
+        )
+        self.assertEqual(payload.name, "ime_winelib_x64.dll")
+
+        # GRPC_TIP_NAME env var works too
+        payload, _, _ = ime_host.resolve_launch(
+            self.bundle,
+            ["--ime-type", "tsf"],
+            dict(self.base_env, GRPC_TIP_NAME="搜狗"),
+        )
+        self.assertEqual(payload.name, "ime_winelib_x64.dll")
+
+        # Conflicting --tip-clsid and --tip-name fails closed
+        with self.assertRaises(ime_host.LaunchError):
+            ime_host.resolve_launch(
+                self.bundle,
+                [
+                    "--ime-type",
+                    "tsf",
+                    "--tip-clsid",
+                    "{E7EA138E-69F8-11D7-A6EA-00065B844310}",
+                    "--tip-name",
+                    "搜狗",
+                ],
+                self.base_env,
+            )
+
+    def test_dual_registered_tip_name_and_basename_dll_fail_closed(self):
+        (self.prefix / "system.reg").write_text(
+            "WINE REGISTRY Version 2\n\n"
+            "[Software\\\\Microsoft\\\\CTF\\\\TIP\\\\{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}\\\\LanguageProfile\\\\0x00000804\\\\{BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF}] 1\n"
+            '"Description"="Dual TIP"\n'
+            "[Software\\\\Classes\\\\CLSID\\\\{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}\\\\InProcServer32] 1\n"
+            '@="C:\\\\windows\\\\system32\\\\DualTip.ime"\n'
+            "[Software\\\\Classes\\\\Wow6432Node\\\\CLSID\\\\{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}\\\\InProcServer32] 1\n"
+            '@="C:\\\\windows\\\\syswow64\\\\DualTip.ime"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaises(ime_host.LaunchError):
+            ime_host.resolve_launch(
+                self.bundle,
+                ["--ime-type", "tsf", "--tip-name", "Dual TIP"],
+                self.base_env,
+            )
+        with self.assertRaises(ime_host.LaunchError):
+            ime_host.resolve_launch(
+                self.bundle,
+                ["--ime-type", "tsf", "--tip-dll", "DualTip.ime"],
+                self.base_env,
+            )
+        payload, _, _ = ime_host.resolve_launch(
+            self.bundle,
+            ["--ime-type", "tsf", "--tip-name", "Dual TIP", "--tsf-wine-compat"],
+            self.base_env,
+        )
+        self.assertEqual(payload.name, "ime_winelib_x64.dll")
+
     def test_dual_registered_clsid_fails_closed_without_arch_or_compat(self):
         (self.prefix / "system.reg").write_text(
             "WINE REGISTRY Version 2\n\n"
@@ -238,9 +346,12 @@ class ImeHostLauncherTests(unittest.TestCase):
         self.assertEqual(env_x64["WINE_LIBDIR"], str(wine / "lib/wine"))
         self.assertNotIn("LD_LIBRARY_PATH", env_x64)
 
-        _, _, env_wow = ime_host.resolve_launch(self.bundle, ["--arch", "wow64"], env)
+        _, _, env_wow = ime_host.resolve_launch(
+            self.bundle, ["--arch", "wow64"], dict(env, WINEARCH="win64")
+        )
         self.assertEqual(env_wow["WINE_LIBDIR"], str(wine / "lib/wine"))
         self.assertEqual(env_wow["LD_LIBRARY_PATH"], str(wine / "lib/wine/x86_64-unix"))
+        self.assertEqual(env_wow["WINEARCH"], "wow64")
 
         # PATH-only Wine discovery when WINELOADER and WINE_LIBDIR are unset.
         path_env = dict(self.base_env, PATH=str(wine / "bin"))

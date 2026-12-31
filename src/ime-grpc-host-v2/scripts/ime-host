@@ -101,6 +101,7 @@ def parse_argv(argv, env):
     ime_path = env.get("GRPC_IME_PATH")
     tip_dll = env.get("GRPC_TIP_DLL")
     tip_clsid = env.get("GRPC_TIP_CLSID")
+    tip_name = env.get("GRPC_TIP_NAME")
     tsf_wine_compat = parse_bool_env(env, "GRPC_TSF_WINE_COMPAT")
     help_or_version = False
     check_tsf = False
@@ -174,6 +175,8 @@ def parse_argv(argv, env):
             tip_dll = val
         elif matched_opt == "--tip-clsid" and val is not None:
             tip_clsid = val
+        elif matched_opt == "--tip-name" and val is not None:
+            tip_name = val
 
     if explicit_arch is None and env.get("GRPC_IME_ARCH"):
         explicit_arch = parse_arch(env["GRPC_IME_ARCH"])
@@ -184,11 +187,25 @@ def parse_argv(argv, env):
         "ime_path": ime_path if ime_path is not None else DEFAULT_IME_PATH,
         "tip_dll": tip_dll,
         "tip_clsid": tip_clsid,
+        "tip_name": tip_name,
         "tsf_wine_compat": tsf_wine_compat,
         "help_or_version": help_or_version,
         "check_tsf": check_tsf,
         "forwarded": forwarded,
     }
+
+
+def is_absolute_windows_path(win_path):
+    if not win_path or "\0" in win_path:
+        return False
+    s = win_path.strip().strip('"')
+    return (
+        len(s) >= 3
+        and s[0].isascii()
+        and s[0].isalpha()
+        and s[1] == ":"
+        and s[2] in ("\\", "/")
+    )
 
 
 def resolve_windows_path(prefix, win_path):
@@ -293,62 +310,304 @@ def normalize_clsid(raw):
     return "{" + str(parsed).lower() + "}"
 
 
+_REG_UNSET = object()
+REG_NAMED_VAL_RE = re.compile(r'^"([^"]+)"=(.*)$')
+HEX_DIGITS = set("0123456789abcdefABCDEF")
+
+
 def unescape_reg_string(raw):
     out = []
     i = 0
-    while i < len(raw):
+    n = len(raw)
+    while i < n:
         ch = raw[i]
-        if ch == "\\" and i + 1 < len(raw):
+        if ch == "\\" and i + 1 < n:
             nxt = raw[i + 1]
             if nxt in ("\\", '"'):
                 out.append(nxt)
                 i += 2
                 continue
+            if nxt == "n":
+                out.append("\n")
+                i += 2
+                continue
+            if nxt == "r":
+                out.append("\r")
+                i += 2
+                continue
+            if nxt == "t":
+                out.append("\t")
+                i += 2
+                continue
+            if nxt in ("x", "X"):
+                j = i + 2
+                end = min(n, j + 4)
+                while j < end and raw[j] in HEX_DIGITS:
+                    j += 1
+                if j > i + 2:
+                    code = int(raw[i + 2 : j], 16)
+                    i = j
+                    # Combine UTF-16 surrogate pairs emitted by Wine's registry writer.
+                    if (
+                        0xD800 <= code <= 0xDBFF
+                        and i + 2 < n
+                        and raw[i] == "\\"
+                        and raw[i + 1] in ("x", "X")
+                    ):
+                        k = i + 2
+                        kend = min(n, k + 4)
+                        while k < kend and raw[k] in HEX_DIGITS:
+                            k += 1
+                        if k > i + 2:
+                            low = int(raw[i + 2 : k], 16)
+                            if 0xDC00 <= low <= 0xDFFF:
+                                code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                                i = k
+                    out.append(chr(code) if not (0xD800 <= code <= 0xDFFF) else "\ufffd")
+                    continue
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+def parse_reg_string_value(rhs):
+    if rhs == "-":
+        return None
+    if rhs.startswith('str(2):"') and rhs.endswith('"') and len(rhs) >= 9:
+        return unescape_reg_string(rhs[8:-1])
+    if rhs.startswith('"') and rhs.endswith('"') and len(rhs) >= 2:
+        return unescape_reg_string(rhs[1:-1])
+    return _REG_UNSET
+
+
+def tip_file_name(path):
+    parts = [p for p in path.strip().strip('"').replace("/", "\\").split("\\") if p]
+    return parts[-1] if parts else None
+
+
+def normalize_win_path(path):
+    return path.strip().strip('"').replace("/", "\\").lower()
+
+
+def looks_like_tip_dll(path):
+    low = path.lower()
+    return any(tok in low for tok in ("ime", "tip", "textinput", "input"))
+
+
+def dll_matches_exact(registered, query):
+    if not registered:
+        return False
+    reg_norm = normalize_win_path(registered)
+    q_norm = normalize_win_path(query)
+    if reg_norm == q_norm:
+        return True
+    if "\\" not in q_norm and ":" not in q_norm:
+        name = tip_file_name(registered)
+        return name is not None and name.lower() == query.strip().strip('"').lower()
+    return False
+
+
+def dll_matches_substr(registered, query):
+    if not registered:
+        return False
+    reg_norm = normalize_win_path(registered)
+    q_norm = normalize_win_path(query)
+    name = tip_file_name(registered)
+    return q_norm in reg_norm or (name is not None and q_norm in name.lower())
+
+
+def scan_tip_registry(prefix):
+    inproc = {"x64": {}, "wow64": {}}
+    clsid_desc = {"x64": {}, "wow64": {}}
+    ctf_clsids = set()
+    ctf_profiles = {}
+
+    for reg_name in ("system.reg", "user.reg"):
+        reg_file = prefix / reg_name
+        if not reg_file.is_file():
+            continue
+        section_kind = None
+        section_meta = None
+        try:
+            with reg_file.open("r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("["):
+                        m = REG_SECTION_RE.match(line)
+                        section_kind = None
+                        section_meta = None
+                        if not m:
+                            continue
+                        raw_sec = m.group(1)
+                        if raw_sec.startswith("-"):
+                            continue
+                        parts = [p for p in raw_sec.lower().split("\\\\") if p]
+                        if len(parts) >= 4 and parts[0] == "software" and parts[1] == "classes":
+                            if parts[2] == "clsid":
+                                view, rest = "x64", parts[3:]
+                            elif len(parts) >= 5 and parts[2] == "wow6432node" and parts[3] == "clsid":
+                                view, rest = "wow64", parts[4:]
+                            else:
+                                continue
+                            clsid = normalize_clsid(rest[0])
+                            if clsid is None:
+                                continue
+                            if len(rest) == 1:
+                                section_kind = "clsid_desc"
+                                section_meta = (view, clsid)
+                            elif len(rest) == 2 and rest[1] == "inprocserver32":
+                                section_kind = "inproc"
+                                section_meta = (view, clsid)
+                        elif (
+                            len(parts) >= 5
+                            and parts[0] == "software"
+                            and (
+                                parts[1:4] == ["microsoft", "ctf", "tip"]
+                                or (len(parts) >= 6 and parts[1:5] == ["wow6432node", "microsoft", "ctf", "tip"])
+                            )
+                        ):
+                            base = 4 if parts[1] == "microsoft" else 5
+                            clsid = normalize_clsid(parts[base])
+                            if clsid is None:
+                                continue
+                            ctf_clsids.add(clsid)
+                            rest = parts[base + 1 :]
+                            if len(rest) == 3 and rest[0] == "languageprofile":
+                                prof = normalize_clsid(rest[2])
+                                if prof is not None:
+                                    section_kind = "ctf_profile"
+                                    section_meta = (clsid, (rest[1], prof))
+                        continue
+
+                    if section_kind is None:
+                        continue
+                    stripped = line.strip()
+                    if stripped.startswith("@="):
+                        val_name = "@"
+                        rhs = stripped[2:]
+                    elif stripped.startswith('"'):
+                        vm = REG_NAMED_VAL_RE.match(stripped)
+                        if not vm:
+                            continue
+                        val_name = vm.group(1).lower()
+                        rhs = vm.group(2)
+                    else:
+                        continue
+
+                    parsed = parse_reg_string_value(rhs)
+                    if parsed is _REG_UNSET:
+                        continue
+
+                    if section_kind == "inproc" and val_name == "@":
+                        view, clsid = section_meta
+                        if parsed is None or not parsed.strip():
+                            inproc[view].pop(clsid, None)
+                        else:
+                            inproc[view][clsid] = parsed.strip()
+                    elif section_kind == "clsid_desc" and val_name == "@":
+                        view, clsid = section_meta
+                        if parsed is None or not parsed.strip():
+                            clsid_desc[view].pop(clsid, None)
+                        else:
+                            clsid_desc[view][clsid] = parsed.strip()
+                    elif section_kind == "ctf_profile" and val_name == "description":
+                        clsid, prof_key = section_meta
+                        profs = ctf_profiles.setdefault(clsid, {})
+                        if parsed is None or not parsed.strip():
+                            profs.pop(prof_key, None)
+                        else:
+                            profs[prof_key] = parsed.strip()
+        except OSError:
+            continue
+
+    views = {}
+    for arch in ("x64", "wow64"):
+        entries = []
+        seen_clsids = set()
+        for clsid in ctf_clsids:
+            seen_clsids.add(clsid)
+            dll = inproc[arch].get(clsid, "")
+            fallback_desc = clsid_desc[arch].get(clsid, "")
+            profs = ctf_profiles.get(clsid)
+            if profs:
+                for prof_desc in profs.values():
+                    entries.append((clsid, prof_desc or fallback_desc, dll))
+            elif dll or fallback_desc:
+                entries.append((clsid, fallback_desc, dll))
+        for clsid, dll in inproc[arch].items():
+            if clsid in seen_clsids:
+                continue
+            if looks_like_tip_dll(dll):
+                entries.append((clsid, clsid_desc[arch].get(clsid, ""), dll))
+        views[arch] = entries
+    return inproc, views
 
 
 def detect_clsid_views(prefix, raw_clsid):
     clsid = normalize_clsid(raw_clsid)
     if clsid is None:
         return {}
-    key_x64 = f"software\\\\classes\\\\clsid\\\\{clsid}\\\\inprocserver32"
-    key_wow64 = f"software\\\\classes\\\\wow6432node\\\\clsid\\\\{clsid}\\\\inprocserver32"
+    inproc, _ = scan_tip_registry(prefix)
     views = {}
-    for reg_name in ("system.reg", "user.reg"):
-        reg_file = prefix / reg_name
-        if not reg_file.is_file():
-            continue
-        current = None
-        try:
-            with reg_file.open("r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    if line.startswith("["):
-                        m = REG_SECTION_RE.match(line)
-                        if not m:
-                            current = None
-                            continue
-                        sec = m.group(1).lower()
-                        if sec == key_x64:
-                            current = "x64"
-                        elif sec == key_wow64:
-                            current = "wow64"
-                        else:
-                            current = None
-                        continue
-                    if current is None:
-                        continue
-                    stripped = line.strip()
-                    if stripped == "@=-":
-                        views.pop(current, None)
-                    elif stripped.startswith('@="') and stripped.endswith('"') and len(stripped) >= 4:
-                        val = unescape_reg_string(stripped[3:-1]).strip()
-                        if val:
-                            views[current] = val
-        except OSError:
-            continue
+    for arch in ("x64", "wow64"):
+        val = inproc[arch].get(clsid)
+        if val:
+            views[arch] = val
     return views
+
+
+def detect_tip_views_by_name(prefix, raw_name, dll_filter=None):
+    query = (raw_name or "").strip().lower()
+    if not query:
+        return set()
+    _, tip_views = scan_tip_registry(prefix)
+    matched = set()
+    for arch in ("x64", "wow64"):
+        for _, desc, dll in tip_views[arch]:
+            if not dll:
+                continue
+            if query not in desc.lower():
+                continue
+            if dll_filter and not (
+                dll_matches_exact(dll, dll_filter) or dll_matches_substr(dll, dll_filter)
+            ):
+                continue
+            matched.add(arch)
+            break
+    return matched
+
+
+def detect_tip_views_by_dll(prefix, raw_dll):
+    query = (raw_dll or "").strip()
+    if not query:
+        return set()
+    _, tip_views = scan_tip_registry(prefix)
+    exact = set()
+    substr = set()
+    for arch in ("x64", "wow64"):
+        for _, _, dll in tip_views[arch]:
+            if dll_matches_exact(dll, query):
+                exact.add(arch)
+                break
+        if arch not in exact:
+            for _, _, dll in tip_views[arch]:
+                if dll_matches_substr(dll, query):
+                    substr.add(arch)
+                    break
+    return exact if exact else substr
+
+
+def resolve_dual_views(views, payloads, opts, label):
+    if len(views) == 1:
+        return next(iter(views))
+    if len(views) == 2:
+        if opts["tsf_wine_compat"]:
+            return "x64"
+        if len(payloads) == 1:
+            return next(iter(payloads))
+        raise LaunchError(
+            f"{label} is registered for both 64-bit and 32-bit; specify --arch win64 or --arch wow64"
+        )
+    return None
 
 
 def select_arch(prefix, payloads, opts):
@@ -358,9 +617,11 @@ def select_arch(prefix, payloads, opts):
             raise LaunchError(f"requested {explicit} host, but payload is not in this bundle")
         if opts["help_or_version"] or opts["check_tsf"]:
             return explicit
-        # Cross-check explicit target DLL only when not relying on WoW64 system32 redirection.
+        # Cross-check explicit target DLL only when it is an absolute path and not WoW64 system32 redirection.
         target_dll = opts["tip_dll"] if opts["ime_type"] == "tsf" else opts["ime_path"]
-        if opts["ime_type"] == "imm" or (opts["ime_type"] == "tsf" and target_dll):
+        if opts["ime_type"] == "imm" or (
+            opts["ime_type"] == "tsf" and target_dll and is_absolute_windows_path(target_dll)
+        ):
             norm_low = (target_dll or "").strip().replace("/", "\\").lower()
             is_wow64_redirect = explicit == "wow64" and ":\\windows\\system32\\" in norm_low
             if not is_wow64_redirect:
@@ -385,23 +646,30 @@ def select_arch(prefix, payloads, opts):
         if detected is None and resolved is not None:
             raise LaunchError(f"target {resolved} is not a supported x64 or PE32 Windows binary")
     elif opts["ime_type"] == "tsf":
-        if opts["tip_dll"]:
-            detected, resolved = detect_dll_arch(prefix, opts["tip_dll"])
+        tip_clsid = (opts["tip_clsid"] or "").strip() or None
+        tip_name = (opts["tip_name"] or "").strip() or None
+        tip_dll = (opts["tip_dll"] or "").strip() or None
+        if tip_clsid and tip_name:
+            raise LaunchError("specify either --tip-clsid or --tip-name, not both")
+        if tip_dll and is_absolute_windows_path(tip_dll):
+            detected, resolved = detect_dll_arch(prefix, tip_dll)
             if detected is None and resolved is not None:
                 raise LaunchError(f"target {resolved} is not a supported x64 or PE32 Windows binary")
-        elif opts["tip_clsid"]:
-            views = detect_clsid_views(prefix, opts["tip_clsid"])
-            if len(views) == 1:
-                detected = next(iter(views))
-            elif len(views) == 2:
-                if opts["tsf_wine_compat"]:
-                    detected = "x64"
-                elif len(payloads) == 1:
-                    detected = next(iter(payloads))
-                else:
-                    raise LaunchError(
-                        "TIP CLSID is registered for both 64-bit and 32-bit; specify --arch win64 or --arch wow64"
-                    )
+        elif tip_clsid:
+            views = detect_clsid_views(prefix, tip_clsid)
+            if tip_dll:
+                views = {
+                    arch: dll
+                    for arch, dll in views.items()
+                    if dll_matches_exact(dll, tip_dll) or dll_matches_substr(dll, tip_dll)
+                }
+            detected = resolve_dual_views(views, payloads, opts, "TIP CLSID")
+        elif tip_name:
+            views = detect_tip_views_by_name(prefix, tip_name, dll_filter=tip_dll)
+            detected = resolve_dual_views(views, payloads, opts, "TIP matching --tip-name")
+        elif tip_dll:
+            views = detect_tip_views_by_dll(prefix, tip_dll)
+            detected = resolve_dual_views(views, payloads, opts, "TIP matching --tip-dll")
 
     if detected is not None:
         if detected not in payloads:
@@ -415,8 +683,8 @@ def select_arch(prefix, payloads, opts):
         return next(iter(payloads))
 
     raise LaunchError(
-        "cannot determine IME architecture (missing DLL or unregistered CLSID); "
-        "check path/CLSID or specify --arch win64 or --arch wow64"
+        "cannot determine IME architecture (missing DLL or unregistered TIP); "
+        "check path/CLSID/name or specify --arch win64 or --arch wow64"
     )
 
 
@@ -459,6 +727,10 @@ def prepare_environment(env, arch):
             unix_dir = str(libdir / "x86_64-unix")
             existing = out.get("LD_LIBRARY_PATH")
             out["LD_LIBRARY_PATH"] = f"{unix_dir}:{existing}" if existing else unix_dir
+    if arch == "wow64" and out.get("WINEARCH", "").strip().lower() in ("", "win64"):
+        # Upstream single-ELF WoW64 host uses setenv("WINEARCH", "wow64", 0), so an
+        # inherited WINEARCH=win64 breaks in-process PE32 bootstrap on 64-bit prefixes.
+        out["WINEARCH"] = "wow64"
     return out
 
 
