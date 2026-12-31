@@ -62,6 +62,7 @@ mod paste;
 mod profile;
 #[path = "../../../src/win_tsf/readiness.rs"]
 mod readiness;
+pub(crate) mod registry;
 mod selection;
 mod thread_mgr_wrap;
 fn guid(value: u128) -> GUID {
@@ -257,7 +258,7 @@ impl Session {
                 return Err("TIP did not register a key sink".into());
             }
             tracing::debug!(
-                clsid = %uuid::Uuid::from_u128(clsid).braced().to_string().to_ascii_uppercase(),
+                clsid = %registry::format_guid(clsid),
                 ui_less,
                 wine_compat,
                 paste_target = session.paste.is_some(),

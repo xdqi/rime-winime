@@ -36,10 +36,13 @@ struct Args {
         default_value = r"C:\Windows\system32\SogouPY.ime"
     )]
     ime_path: String,
+    /// TSF TIP CLSID (e.g. "{E7EA138E-69F8-11D7-A6EA-00065B844310}").
     #[arg(long, env = "GRPC_TIP_CLSID")]
     tip_clsid: Option<String>,
+    /// TSF TIP display name substring to resolve from the Wine registry.
     #[arg(long, env = "GRPC_TIP_NAME")]
     tip_name: Option<String>,
+    /// TIP DLL file name (resolved from registry), or full Windows path with --tip-clsid.
     #[arg(long, env = "GRPC_TIP_DLL")]
     tip_dll: Option<String>,
     #[arg(long, env = "GRPC_TSF_UI_LESS")]
@@ -53,35 +56,28 @@ struct Args {
 
 impl Args {
     fn config(&self) -> Result<Config, String> {
-        if self.show_window || self.tip_name.is_some() {
-            return Err("direct host requires explicit paths or a registered CLSID; visible UI and name lookup are not enabled".into());
+        if self.show_window {
+            return Err("direct host requires headless mode; visible UI is not enabled".into());
         }
-        let absolute = |s: &str| {
-            if s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                && s.as_bytes().get(1..3) == Some(b":\\")
-                && !s.contains('\0')
-            {
-                Ok(s.to_string())
-            } else {
-                Err("expected a trusted absolute Windows path".to_owned())
-            }
-        };
         match self.ime_type {
             Backend::Imm if self.tsf_wine_compat => Err("--tsf-wine-compat requires TSF".into()),
-            Backend::Imm => Ok(Config::Imm(absolute(&self.ime_path)?)),
-            Backend::Tsf => {
-                let raw = self.tip_clsid.as_deref().ok_or("--tip-clsid is required")?;
-                let clsid = uuid::Uuid::parse_str(raw)
-                    .map_err(|_| "invalid TIP CLSID")?
-                    .as_u128();
-                if clsid == 0 {
-                    return Err("empty TIP CLSID".into());
+            Backend::Imm => {
+                if !crate::tsf::registry::is_absolute_windows_path(&self.ime_path) {
+                    return Err("expected a trusted absolute Windows path".to_owned());
                 }
+                Ok(Config::Imm(self.ime_path.clone()))
+            }
+            Backend::Tsf => {
+                let resolved = crate::tsf::registry::resolve_tip(
+                    self.tip_clsid.as_deref(),
+                    self.tip_name.as_deref(),
+                    self.tip_dll.as_deref(),
+                )?;
                 Ok(Config::Tsf {
-                    clsid,
+                    clsid: resolved.clsid,
                     ui_less: self.tsf_ui_less,
                     wine_compat: self.tsf_wine_compat,
-                    dll: self.tip_dll.as_deref().map(absolute).transpose()?,
+                    dll: resolved.dll,
                 })
             }
         }
@@ -118,13 +114,9 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
             wine_compat,
             dll,
         } => {
-            let clsid = uuid::Uuid::from_u128(*clsid)
-                .braced()
-                .to_string()
-                .to_ascii_uppercase();
             tracing::info!(
                 backend = "tsf",
-                tip_clsid = %clsid,
+                tip_clsid = %crate::tsf::registry::format_guid(*clsid),
                 tip_dll = dll.as_deref().unwrap_or("<com>"),
                 ui_less,
                 wine_compat,

@@ -14,6 +14,9 @@ mod anchors;
 #[cfg(test)]
 #[path = "imm/batch.rs"]
 mod batch;
+#[cfg(test)]
+#[path = "tsf/registry.rs"]
+mod registry;
 #[cfg(not(test))]
 mod engine;
 #[cfg(not(test))]

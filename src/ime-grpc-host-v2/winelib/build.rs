@@ -40,6 +40,11 @@ fn main() {
         "GetWindowTextLengthW",
         "GetWindowTextW",
         "SetWindowTextW",
+        "RegOpenKeyExW",
+        "RegEnumKeyExW",
+        "RegQueryValueExW",
+        "RegCloseKey",
+        "ExpandEnvironmentStringsW",
     ]);
     b.filters([
         "CoInitializeEx",
