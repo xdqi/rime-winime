@@ -209,19 +209,20 @@ impl Editor {
         self.native.set(ptr::null_mut());
         self.end_active();
         self.clear();
-        #[cfg(winelib_target = "x86_64")]
-        if self.owner == GOOGLE_JA && self.native_edits {
-            // Dropping internal anchors disconnects the independent public
-            // handles without consuming any of the TIP's references.
-            let mut live = self.live.borrow_mut();
-            let before = live.len();
-            live.retain(|o| o.extra.selection().is_none());
-            let count = before - live.len();
-            if count != 0 {
-                tracing::info!(
-                    count,
-                    "TSF disconnected selection anchors at document close"
-                );
+        api::on_win64! {
+            if self.owner == GOOGLE_JA && self.native_edits {
+                // Dropping internal anchors disconnects the independent public
+                // handles without consuming any of the TIP's references.
+                let mut live = self.live.borrow_mut();
+                let before = live.len();
+                live.retain(|o| o.extra.selection().is_none());
+                let count = before - live.len();
+                if count != 0 {
+                    tracing::info!(
+                        count,
+                        "TSF disconnected selection anchors at document close"
+                    );
+                }
             }
         }
     }
@@ -331,9 +332,12 @@ impl Editor {
         }
         // Unlike session bootstrap, guest allocations here are TIP-driven and
         // must be fallible at the callback boundary.
-        #[cfg(winelib_target = "wow64")]
-        let Ok(face) = mem::new(face) else {
-            return OUT_OF_MEMORY;
+        let face = api::select_abi! {
+            win32 => match mem::new(face) {
+                Ok(face) => face,
+                Err(_) => return OUT_OF_MEMORY,
+            },
+            win64 => face,
         };
         let owned = Rc::new(face);
         let address = owned.address();
@@ -448,7 +452,7 @@ unsafe fn give(face: &Object, out: Out) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn obj_query(this: Obj, iid: *const GUID, out: Out) -> i32 {
     if invalid(out) {
         return INVALID;
@@ -479,11 +483,11 @@ unsafe fn obj_query(this: Obj, iid: *const GUID, out: Out) -> i32 {
     };
     give(face, out)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn obj_add(this: Obj) -> u32 {
     retain(this)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn obj_release(this: Obj) -> u32 {
     release(this)
 }
@@ -511,6 +515,7 @@ mod context;
 mod extra;
 mod observer;
 mod range;
-#[cfg(winelib_target = "x86_64")]
-pub(super) mod selection;
+api::on_win64! {
+    pub(super) mod selection;
+}
 mod store;

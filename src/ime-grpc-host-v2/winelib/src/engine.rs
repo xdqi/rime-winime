@@ -1,8 +1,10 @@
 //! Each session owns a Wine-created thread. Only owned models cross it.
+//! The reactor, transport, queue and worker pool are ABI-neutral; a zero-sized
+//! [`BackendOps`] selects the compiled ABI side without duplicating them.
 use crate::{
-    imm,
     queue::{Command, Error, Outcome, Reply},
-    tsf,
+    registry_core::ResolvedTip,
+    win_model::{Context, KeyEvent},
 };
 use std::{
     collections::HashMap,
@@ -33,23 +35,68 @@ pub enum Config {
     },
 }
 
-enum Session {
-    Imm(Box<imm::Session>),
-    Tsf(Box<tsf::Session>),
+/// Operations shared by the IMM and TSF sessions. Sessions are created and
+/// dropped on their own Wine STA thread, so they are intentionally not `Send`.
+pub(crate) trait ImmSession {
+    fn key(&mut self, key: KeyEvent) -> Result<bool, String>;
+    fn select(&mut self, index: u32) -> Result<bool, String>;
+    fn context(&mut self) -> Result<Context, String>;
+    fn take_commit(&mut self) -> Result<Option<String>, String>;
 }
-impl Session {
+pub(crate) trait TsfSession {
+    fn key(&mut self, key: KeyEvent) -> Result<bool, String>;
+    fn select(&mut self, index: u32) -> Result<bool, String>;
+    fn context(&mut self) -> Result<Context, String>;
+    fn take_commit(&mut self) -> Option<String>;
+    fn pump_edits(&self);
+    fn park(&mut self) -> bool;
+    fn reopen(&mut self) -> bool;
+}
+
+/// Zero-sized selector for one compiled Windows ABI side. Sessions never leave
+/// their Wine thread; only this marker and plain data cross thread boundaries.
+pub(crate) trait BackendOps: Copy + Send + Sync + 'static {
+    type Imm: ImmSession + 'static;
+    type Tsf: TsfSession + 'static;
+
+    fn open_imm(path: &str, show_window: bool) -> Result<Self::Imm, String>;
+    fn open_tsf(
+        clsid: u128,
+        ui_less: bool,
+        dll: Option<&str>,
+        wine_compat: bool,
+        show_window: bool,
+    ) -> Result<Self::Tsf, String>;
+    fn resolve_tip(
+        clsid: Option<&str>,
+        name: Option<&str>,
+        dll: Option<&str>,
+    ) -> Result<ResolvedTip, String>;
+    /// Windows thread ID of the caller through the active ABI side.
+    fn current_thread_id() -> u32;
+    /// Service pending sent messages without removing queued keyboard input.
+    fn peek_send_message();
+    #[cfg(tsf_controls)]
+    fn run_tsf_controls() -> Result<(), String>;
+}
+
+enum Session<B: BackendOps> {
+    Imm(Box<B::Imm>),
+    Tsf(Box<B::Tsf>),
+}
+impl<B: BackendOps> Session<B> {
     fn open(config: Config) -> Result<Self, String> {
         match config {
-            Config::Imm { path, show_window } => imm::Session::open(&path, show_window)
-                .map(Box::new)
-                .map(Self::Imm),
+            Config::Imm { path, show_window } => {
+                B::open_imm(&path, show_window).map(Box::new).map(Self::Imm)
+            }
             Config::Tsf {
                 clsid,
                 ui_less,
                 wine_compat,
                 show_window,
                 dll,
-            } => tsf::Session::open(clsid, ui_less, dll.as_deref(), wine_compat, show_window)
+            } => B::open_tsf(clsid, ui_less, dll.as_deref(), wine_compat, show_window)
                 .map(Box::new)
                 .map(Self::Tsf),
         }
@@ -94,11 +141,11 @@ struct Worker {
     handle: winelib::thread::JoinHandle<()>,
 }
 impl Worker {
-    fn start(config: Config) -> Result<Self, String> {
+    fn start<B: BackendOps>(config: Config) -> Result<Self, String> {
         let (jobs, rx) = mpsc::sync_channel::<Job>(1);
         let (ready, opened) = mpsc::sync_channel(1);
         let handle = winelib::thread::try_spawn(move || {
-            let mut session = match Session::open(config) {
+            let mut session = match Session::<B>::open(config) {
                 Ok(s) => s,
                 Err(e) => {
                     let _ = ready.send(Err(e));
@@ -121,18 +168,7 @@ impl Worker {
                         }
                         // SendMessage may block another worker even while the
                         // foreground permit is held. Leave queued input alone.
-                        const PM_QS_SENDMESSAGE: u32 = 0x0040 << 16;
-                        if let Ok(mut msg) = crate::w::mem::new(crate::w::MSG::default()) {
-                            unsafe {
-                                crate::w::PeekMessageW(
-                                    &mut *msg,
-                                    Default::default(),
-                                    0,
-                                    0,
-                                    PM_QS_SENDMESSAGE,
-                                );
-                            }
-                        }
+                        B::peek_send_message();
                         continue;
                     }
                 };
@@ -169,24 +205,25 @@ impl Worker {
     }
 }
 
-pub struct Engine {
+pub struct Engine<B: BackendOps> {
     config: Config,
     initial: Option<Worker>,
     idle: Vec<Worker>,
     sessions: HashMap<usize, Worker>,
     next: usize,
+    _backend: std::marker::PhantomData<fn() -> B>,
 }
-impl Engine {
+impl<B: BackendOps> Engine<B> {
     pub fn start(config: Config) -> Result<Self, String> {
         // Validate actual IME initialization before allowing the reactor to bind.
         let first = {
             let _desktop = DESKTOP.lock().unwrap();
-            Worker::start(config.clone())?
+            Worker::start::<B>(config.clone())?
         };
         if matches!(
             &config,
             Config::Tsf {
-                clsid: tsf::WETYPE,
+                clsid: crate::registry_core::WETYPE,
                 wine_compat: true,
                 ..
             }
@@ -201,6 +238,7 @@ impl Engine {
             idle: Vec::new(),
             sessions: HashMap::new(),
             next: 1,
+            _backend: std::marker::PhantomData,
         })
     }
     fn acquire(&mut self) -> Result<Worker, Error> {
@@ -217,7 +255,7 @@ impl Engine {
                 _ => worker.stop()?,
             }
         }
-        Worker::start(self.config.clone()).map_err(|e| {
+        Worker::start::<B>(self.config.clone()).map_err(|e| {
             tracing::error!("IME session startup failed: {e}");
             Error::Failed
         })
@@ -234,7 +272,11 @@ impl Engine {
                 self.next = id.checked_add(1).ok_or(Error::Terminal)?;
                 let worker = self.acquire()?;
                 self.sessions.insert(id, worker);
-                tracing::debug!(session_id = id, active = self.sessions.len(), "opened IME session");
+                tracing::debug!(
+                    session_id = id,
+                    active = self.sessions.len(),
+                    "opened IME session"
+                );
                 Ok(Reply::Opened(id))
             }
             Command::Close(id) => {
@@ -242,7 +284,11 @@ impl Engine {
                     match worker.call(command) {
                         Ok(Reply::Flag(true)) => {
                             self.idle.push(worker);
-                            tracing::debug!(session_id = id, idle = self.idle.len(), "parked IME session");
+                            tracing::debug!(
+                                session_id = id,
+                                idle = self.idle.len(),
+                                "parked IME session"
+                            );
                         }
                         Err(Error::Terminal) => {
                             let _ = worker.stop();

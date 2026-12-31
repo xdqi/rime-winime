@@ -28,7 +28,7 @@ unsafe fn identity(p: Obj) -> com::Result<com::IUnknown> {
     com::IUnknown::from_raw(qi(p, UNKNOWN)?)
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn advise(this: Obj, iid: *const GUID, p: Obj, mask: u32) -> i32 {
     let store = &document!(this).store;
     if invalid(iid) || p.is_null() {
@@ -65,7 +65,7 @@ pub(super) unsafe fn advise(this: Obj, iid: *const GUID, p: Obj, mask: u32) -> i
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn unadvise(this: Obj, p: Obj) -> i32 {
     let store = &document!(this).store;
     let id = match identity(p) {
@@ -258,7 +258,7 @@ pub(in super::super) unsafe fn request_edit(
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn request_lock(this: Obj, flags: u32, result: *mut i32) -> i32 {
     let ed = document!(this);
     if invalid(result) || flags & READ == 0 || flags & !(SYNC | READWRITE) != 0 {

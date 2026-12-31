@@ -2,19 +2,19 @@
 use super::*;
 use w::{POINT, RECT, TF_SELECTION, TS_STATUS};
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn top(this: Obj, out: Out) -> i32 {
     give(&editor(this).faces.ctx, out)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn doc(this: Obj, out: Out) -> i32 {
     give(&editor(this).faces.doc, out)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn view(this: Obj, out: Out) -> i32 {
     give(&editor(this).faces.view, out)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn status(_: Obj, out: *mut TS_STATUS) -> i32 {
     if invalid(out) {
         return INVALID;
@@ -26,12 +26,12 @@ unsafe fn status(_: Obj, out: *mut TS_STATUS) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn edit(this: Obj, client: u32, session: Obj, mode: u32, result: *mut i32) -> i32 {
     store::request_edit(this, client, session, mode, result)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn in_write(this: Obj, client: u32, out: *mut i32) -> i32 {
     if invalid(out) {
         return INVALID;
@@ -45,7 +45,7 @@ unsafe fn in_write(this: Obj, client: u32, out: *mut i32) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn select(
     this: Obj,
     ec: u32,
@@ -71,11 +71,12 @@ unsafe fn select(
         style: ed.style.get(),
     };
     let slot = ptr::addr_of_mut!((*out).range);
-    #[cfg(winelib_target = "x86_64")]
-    if ed.owner == GOOGLE_JA && ed.native_edits {
-        let hr = selection::Selection::publish(ed, slot);
-        *n = u32::from(hr == 0);
-        return hr;
+    api::on_win64! {
+        if ed.owner == GOOGLE_JA && ed.native_edits {
+            let hr = selection::Selection::publish(ed, slot);
+            *n = u32::from(hr == 0);
+            return hr;
+        }
     }
     let hr = ed.range(ed.selection.get(), slot);
     if hr == 0 {
@@ -84,7 +85,7 @@ unsafe fn select(
     hr
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn set_select(this: Obj, ec: u32, n: u32, sel: *const TF_SELECTION) -> i32 {
     let ed = editor(this);
     check!(ed, ec, true);
@@ -100,13 +101,13 @@ unsafe fn set_select(this: Obj, ec: u32, n: u32, sel: *const TF_SELECTION) -> i3
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn get_start(this: Obj, ec: u32, out: Out) -> i32 {
     let ed = editor(this);
     check!(ed, ec, false);
     ed.range((0, 0), out)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn get_end(this: Obj, ec: u32, out: Out) -> i32 {
     let ed = editor(this);
     check!(ed, ec, false);
@@ -114,7 +115,7 @@ unsafe fn get_end(this: Obj, ec: u32, out: Out) -> i32 {
     ed.range((end, end), out)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn insert(this: Obj, ec: u32, mode: u32, text: *const u16, len: i32, out: Out) -> i32 {
     const NOQUERY: u32 = 1;
     const QUERYONLY: u32 = 2;
@@ -146,7 +147,7 @@ unsafe fn insert(this: Obj, ec: u32, mode: u32, text: *const u16, len: i32, out:
     hr
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn start(this: Obj, ec: u32, range: Obj, sink: Obj, out: Out) -> i32 {
     if invalid(out) {
         return INVALID;
@@ -182,7 +183,7 @@ unsafe fn start(this: Obj, ec: u32, range: Obj, sink: Obj, out: Out) -> i32 {
     hr
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn comp_range(this: Obj, out: Out) -> i32 {
     let ed = editor(this);
     if ed.active.get() != this {
@@ -190,15 +191,15 @@ unsafe fn comp_range(this: Obj, out: Out) -> i32 {
     }
     ed.range(object(this).span.get(), out)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn comp_start(this: Obj, ec: u32, other: Obj) -> i32 {
     range::shift_to(this, ec, other, 0, false)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn comp_end(this: Obj, ec: u32, other: Obj) -> i32 {
     range::shift_to(this, ec, other, 1, true)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn finish(this: Obj, ec: u32) -> i32 {
     let ed = editor(this);
     check!(ed, ec, true);
@@ -209,7 +210,7 @@ unsafe fn finish(this: Obj, ec: u32) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn ext(this: Obj, ec: u32, range: Obj, rect: *mut RECT, clipped: *mut i32) -> i32 {
     let ed = editor(this);
     check!(ed, ec, false);
@@ -225,7 +226,7 @@ unsafe fn ext(this: Obj, ec: u32, range: Obj, rect: *mut RECT, clipped: *mut i32
     *clipped = 0;
     0
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn screen(_: Obj, rect: *mut RECT) -> i32 {
     if invalid(rect) {
         return INVALID;
@@ -239,7 +240,7 @@ unsafe fn screen(_: Obj, rect: *mut RECT) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn get_wnd(this: Obj, out: *mut StoredWindow) -> i32 {
     if invalid(out) {
         return INVALID;

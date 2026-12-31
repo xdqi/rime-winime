@@ -11,7 +11,7 @@ fn fits(ed: &Editor, (a, b): Span, count: u32) -> bool {
     count as usize <= range::MAX_UNITS - (ed.text.borrow().len() - (b - a))
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_status(this: Obj, out: *mut TS_STATUS) -> i32 {
     document!(this);
     if invalid(out) {
@@ -24,7 +24,7 @@ unsafe fn acp_status(this: Obj, out: *mut TS_STATUS) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn query_insert(
     this: Obj,
     start: i32,
@@ -50,7 +50,7 @@ unsafe fn query_insert(
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_selection(
     this: Obj,
     index: u32,
@@ -83,7 +83,7 @@ unsafe fn acp_selection(
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_set_selection(this: Obj, count: u32, input: *const TS_SELECTION_ACP) -> i32 {
     let ed = document!(this, true);
     if count != 1 || invalid(input) || !(0..=2).contains(&(*input).style.ase) {
@@ -101,7 +101,7 @@ unsafe fn acp_set_selection(this: Obj, count: u32, input: *const TS_SELECTION_AC
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 #[allow(clippy::too_many_arguments)]
 unsafe fn acp_text(
     this: Obj,
@@ -139,9 +139,10 @@ unsafe fn acp_text(
         (b - a).min(cap as usize)
     };
     if cap != 0 && units != 0 {
-        #[cfg(winelib_target = "wow64")]
-        if winelib::Ptr32::try_from_ptr(dest.wrapping_add(units - 1)).is_err() {
-            return INVALID;
+        api::on_win32! {
+            if winelib::Ptr32::try_from_ptr(dest.wrapping_add(units - 1)).is_err() {
+                return INVALID;
+            }
         }
         ptr::copy_nonoverlapping(ed.text.borrow()[a..b].as_ptr(), dest, units);
     }
@@ -187,7 +188,7 @@ unsafe fn replace(
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_set_text(
     this: Obj,
     flags: u32,
@@ -208,7 +209,7 @@ unsafe fn acp_set_text(
     replace(ed, range, p, count, out)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_insert(
     this: Obj,
     flags: u32,
@@ -246,7 +247,7 @@ unsafe fn acp_insert(
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_end(this: Obj, out: *mut i32) -> i32 {
     let ed = document!(this, false);
     if invalid(out) {
@@ -256,7 +257,7 @@ unsafe fn acp_end(this: Obj, out: *mut i32) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn query_embedded(this: Obj, _: *const GUID, _: *const FORMATETC, out: *mut i32) -> i32 {
     document!(this);
     if invalid(out) {
@@ -273,7 +274,7 @@ stubs! {
     no_insert_embedded(u32, Obj, *mut i32, *mut i32, *mut TS_TEXTCHANGE);
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_view(this: Obj, out: *mut u32) -> i32 {
     document!(this);
     if invalid(out) {
@@ -283,7 +284,7 @@ unsafe fn acp_view(this: Obj, out: *mut u32) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_point(this: Obj, view: u32, pt: *const POINT, _: u32, out: *mut i32) -> i32 {
     document!(this, false);
     if view != VIEW_COOKIE || invalid(pt) || invalid(out) {
@@ -292,7 +293,7 @@ unsafe fn acp_point(this: Obj, view: u32, pt: *const POINT, _: u32, out: *mut i3
     0x80040206u32 as i32 // TS_E_NOLAYOUT: no rendered glyphs to hit-test.
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_ext(this: Obj, view: u32, a: i32, b: i32, rect: *mut RECT, clipped: *mut i32) -> i32 {
     let ed = document!(this, false);
     if view != VIEW_COOKIE || invalid(rect) || invalid(clipped) {
@@ -307,7 +308,7 @@ unsafe fn acp_ext(this: Obj, view: u32, a: i32, b: i32, rect: *mut RECT, clipped
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_screen(this: Obj, view: u32, rect: *mut RECT) -> i32 {
     document!(this);
     if view != VIEW_COOKIE || invalid(rect) {
@@ -317,7 +318,7 @@ unsafe fn acp_screen(this: Obj, view: u32, rect: *mut RECT) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn acp_window(this: Obj, view: u32, out: *mut StoredWindow) -> i32 {
     let ed = document!(this);
     if view != VIEW_COOKIE || invalid(out) {

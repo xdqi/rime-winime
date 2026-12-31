@@ -165,7 +165,7 @@ macro_rules! delegates {
     ($name:ident, $base:ident, $inner:ident,$owner:ident) => {
         mod $name {
             use super::*;
-            #[winelib::callback]
+            #[api::callback]
             unsafe fn advise(this: Obj, iid: *const GUID, sink: Obj, cookie: *mut u32) -> i32 {
                 // Sogou and Google Japanese retain extra selection ranges
                 // on synthetic OnEndEdit. Keep their native subscription;
@@ -181,7 +181,7 @@ macro_rules! delegates {
                     })
                 })
             }
-            #[winelib::callback]
+            #[api::callback]
             unsafe fn unadvise(this: Obj, cookie: u32) -> i32 {
                 if let Some(hr) = $owner(this).edit_observers.unadvise(cookie) {
                     return hr;
@@ -192,19 +192,19 @@ macro_rules! delegates {
                     })
                 })
             }
-            #[winelib::callback]
+            #[api::callback]
             unsafe fn get(this: Obj, id: *const GUID, out: Out) -> i32 {
                 delegate::forward($inner(this), COMPARTMENTS, |p| {
                     w::ITfCompartmentMgr_GetCompartment(p, id, out)
                 })
             }
-            #[winelib::callback]
+            #[api::callback]
             unsafe fn clear(this: Obj, client: u32, id: *const GUID) -> i32 {
                 delegate::forward($inner(this), COMPARTMENTS, |p| {
                     w::ITfCompartmentMgr_ClearCompartment(p, client, id)
                 })
             }
-            #[winelib::callback]
+            #[api::callback]
             unsafe fn enumerate(this: Obj, out: Out) -> i32 {
                 delegate::forward($inner(this), COMPARTMENTS, |p| {
                     w::ITfCompartmentMgr_EnumCompartments(p, out)

@@ -34,7 +34,7 @@ unsafe fn extent(ed: &Editor, view: Obj, new_range: Obj) -> com::Result<Option<S
     Ok(Some((*start as usize, end as usize)))
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn owner_start(this: Obj, view: Obj, accepted: *mut i32) -> i32 {
     let ed = document!(this);
     if invalid(accepted) || view.is_null() {
@@ -92,7 +92,7 @@ fn current(ed: &Editor, active: &Rc<Active>) -> bool {
         .is_some_and(|item| Rc::ptr_eq(active, item))
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn owner_update(this: Obj, view: Obj, new_range: Obj) -> i32 {
     let ed = document!(this);
     let active = match active(ed, view) {
@@ -113,7 +113,7 @@ unsafe fn owner_update(this: Obj, view: Obj, new_range: Obj) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn owner_end(this: Obj, view: Obj) -> i32 {
     let ed = document!(this);
     let active = match active(ed, view) {

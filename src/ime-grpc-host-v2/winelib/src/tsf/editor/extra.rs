@@ -15,6 +15,14 @@ const PROPERTY: u128 = 0xe2449660_9542_11d2_bf46_00105a2799b5;
 const READ_ONLY: u128 = 0x17d49a3d_f8b8_4b2f_b254_52319dd64c53;
 const POINTER: i32 = 0x80004003u32 as i32;
 
+// The independent selection anchor only exists for the native x64 Google TIP.
+api::on_win64! {
+    type SelectionHandle = std::sync::Weak<selection::Selection>;
+}
+api::on_win32! {
+    type SelectionHandle = ();
+}
+
 pub(super) struct Tables {
     view: w::ITfCompositionView_Vtbl,
     views: w::IEnumITfCompositionView_Vtbl,
@@ -43,8 +51,10 @@ pub(super) fn tables() -> Tables {
 
 enum Payload {
     Plain,
-    #[cfg(winelib_target = "x86_64")]
-    Selection(std::sync::Weak<selection::Selection>),
+    // Never constructed on Win32; the field type keeps the variant uninhabited
+    // in practice and the matches below are compiled out.
+    #[allow(dead_code)]
+    Selection(SelectionHandle),
     Property(u128),
     Enum(Snapshot),
 }
@@ -57,25 +67,28 @@ pub(super) struct Data {
     payload: Payload,
 }
 
-#[cfg(winelib_target = "x86_64")]
 impl Drop for Data {
     fn drop(&mut self) {
-        if let Payload::Selection(link) = &self.payload {
-            selection::disconnect(link);
+        api::on_win64! {
+            if let Payload::Selection(link) = &self.payload {
+                selection::disconnect(link);
+            }
         }
     }
 }
 
 impl Data {
-    #[cfg(winelib_target = "x86_64")]
-    pub(super) fn set_selection(&mut self, link: std::sync::Weak<selection::Selection>) {
-        self.payload = Payload::Selection(link);
+    api::on_win64! {
+        pub(super) fn set_selection(&mut self, link: std::sync::Weak<selection::Selection>) {
+            self.payload = Payload::Selection(link);
+        }
     }
 
     pub(super) fn selection(&self) -> Option<Obj> {
-        #[cfg(winelib_target = "x86_64")]
-        if let Payload::Selection(link) = &self.payload {
-            return Some(link.as_ptr().cast_mut().cast());
+        api::on_win64! {
+            if let Payload::Selection(link) = &self.payload {
+                return Some(link.as_ptr().cast_mut().cast());
+            }
         }
         None
     }
@@ -143,7 +156,7 @@ unsafe fn composition(view: Obj) -> Obj {
     view.byte_sub(std::mem::offset_of!(Object, extra))
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn view_query(this: Obj, iid: *const GUID, out: Out) -> i32 {
     if invalid(out) {
         return INVALID;
@@ -159,15 +172,15 @@ unsafe fn view_query(this: Obj, iid: *const GUID, out: Out) -> i32 {
         _ => NO_INTERFACE,
     }
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn view_add(this: Obj) -> u32 {
     retain(composition(this))
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn view_release(this: Obj) -> u32 {
     release(composition(this))
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn owner(this: Obj, out: *mut GUID) -> i32 {
     if invalid(out) {
         return POINTER;
@@ -175,7 +188,7 @@ unsafe fn owner(this: Obj, out: *mut GUID) -> i32 {
     *out = guid(editor(composition(this)).owner);
     0
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn view_range(this: Obj, out: Out) -> i32 {
     // A snapshot can outlive EndComposition. Never substitute the new active
     // composition, even if the original was the only item in the snapshot.
@@ -183,11 +196,11 @@ unsafe fn view_range(this: Obj, out: Out) -> i32 {
     editor(root).range(object(root).span.get(), out)
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn enum_compositions(this: Obj, out: Out) -> i32 {
     Snapshot::compositions(editor(this), None, out)
 }
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn find_composition(this: Obj, ec: u32, range: Obj, out: Out) -> i32 {
     if invalid(out) {
         return POINTER;
@@ -206,16 +219,16 @@ pub(super) unsafe fn find_composition(this: Obj, ec: u32, range: Obj, out: Out) 
     Snapshot::compositions(ed, filter, out)
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn get_property(this: Obj, key: *const GUID, out: Out) -> i32 {
     property::new(editor(this), key, false, out)
 }
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn get_app_property(this: Obj, key: *const GUID, out: Out) -> i32 {
     property::new(editor(this), key, true, out)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn get_extent(this: Obj, start: *mut i32, len: *mut i32) -> i32 {
     if invalid(start) || invalid(len) {
         return POINTER;
@@ -225,7 +238,7 @@ unsafe fn get_extent(this: Obj, start: *mut i32, len: *mut i32) -> i32 {
     *len = (b - a) as i32;
     0
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn set_extent(this: Obj, start: i32, len: i32) -> i32 {
     const INVALID_POS: i32 = 0x80040200u32 as i32;
     let Some(end) = start.checked_add(len) else {

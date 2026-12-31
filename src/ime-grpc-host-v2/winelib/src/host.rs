@@ -1,87 +1,37 @@
 //! Linux transport and session ownership are separate from Wine calls.
-use crate::transport::Endpoint;
+use crate::launcher::{Args, Backend};
 use crate::{
-    engine::{Config, Engine},
+    engine::{BackendOps, Config, Engine},
     queue::{self, Queue},
 };
-use clap::{Parser, ValueEnum};
 use std::thread;
 use tokio::sync::oneshot;
 
-#[derive(Clone, Copy, ValueEnum)]
-enum Backend {
-    Imm,
-    Tsf,
-}
-
-#[derive(Parser)]
-#[command(
-    name = "ime_winelib",
-    about = "Serve one Windows IME via Linux gRPC v2. Use a dedicated Wine prefix."
-)]
-struct Args {
-    /// IP:PORT, vsock::PORT (CID ANY) or vsock:1:PORT (local only). Repeat for both transports.
-    #[arg(
-        long,
-        env = "GRPC_BIND_ADDR",
-        value_delimiter = ',',
-        default_value = "127.0.0.1:50051"
-    )]
-    bind: Vec<Endpoint>,
-    #[arg(long, env = "GRPC_IME_TYPE", value_enum, default_value = "imm")]
-    ime_type: Backend,
-    #[arg(
-        long,
-        env = "GRPC_IME_PATH",
-        default_value = r"C:\Windows\system32\SogouPY.ime"
-    )]
-    ime_path: String,
-    /// TSF TIP CLSID (e.g. "{E7EA138E-69F8-11D7-A6EA-00065B844310}").
-    #[arg(long, env = "GRPC_TIP_CLSID")]
-    tip_clsid: Option<String>,
-    /// TSF TIP display name substring to resolve from the Wine registry.
-    #[arg(long, env = "GRPC_TIP_NAME")]
-    tip_name: Option<String>,
-    /// TIP DLL file name (resolved from registry), or full Windows path with --tip-clsid.
-    #[arg(long, env = "GRPC_TIP_DLL")]
-    tip_dll: Option<String>,
-    #[arg(long, env = "GRPC_TSF_UI_LESS")]
-    tsf_ui_less: bool,
-    /// Enable the native x64 Wine factories for WeType or Google Japanese Input.
-    #[arg(long, env = "GRPC_TSF_WINE_COMPAT")]
-    tsf_wine_compat: bool,
-    /// Show the host window on a private desktop. Headless Wine TSF can capture pastes without it.
-    #[arg(long, env = "GRPC_SHOW_WINDOW")]
-    show_window: bool,
-}
-
-impl Args {
-    fn config(&self) -> Result<Config, String> {
-        match self.ime_type {
-            Backend::Imm if self.tsf_wine_compat => Err("--tsf-wine-compat requires TSF".into()),
-            Backend::Imm => {
-                if !crate::tsf::registry::is_absolute_windows_path(&self.ime_path) {
-                    return Err("expected a trusted absolute Windows path".to_owned());
-                }
-                Ok(Config::Imm {
-                    path: self.ime_path.clone(),
-                    show_window: self.show_window,
-                })
+fn config<B: BackendOps>(args: &Args) -> Result<Config, String> {
+    match args.ime_type {
+        Backend::Imm if args.tsf_wine_compat => Err("--tsf-wine-compat requires TSF".into()),
+        Backend::Imm => {
+            if !crate::registry_core::is_absolute_windows_path(&args.ime_path) {
+                return Err("expected a trusted absolute Windows path".to_owned());
             }
-            Backend::Tsf => {
-                let resolved = crate::tsf::registry::resolve_tip(
-                    self.tip_clsid.as_deref(),
-                    self.tip_name.as_deref(),
-                    self.tip_dll.as_deref(),
-                )?;
-                Ok(Config::Tsf {
-                    clsid: resolved.clsid,
-                    ui_less: self.tsf_ui_less,
-                    wine_compat: self.tsf_wine_compat,
-                    show_window: self.show_window,
-                    dll: resolved.dll,
-                })
-            }
+            Ok(Config::Imm {
+                path: args.ime_path.clone(),
+                show_window: args.show_window,
+            })
+        }
+        Backend::Tsf => {
+            let resolved = B::resolve_tip(
+                args.tip_clsid.as_deref(),
+                args.tip_name.as_deref(),
+                args.tip_dll.as_deref(),
+            )?;
+            Ok(Config::Tsf {
+                clsid: resolved.clsid,
+                ui_less: args.tsf_ui_less,
+                wine_compat: args.tsf_wine_compat,
+                show_window: args.show_window,
+                dll: resolved.dll,
+            })
         }
     }
 }
@@ -95,17 +45,10 @@ fn init_logging() {
         .try_init();
 }
 
-pub fn run(argv: Vec<String>) -> Result<(), String> {
-    let args = match Args::try_parse_from(argv) {
-        Ok(args) => args,
-        Err(e) if e.use_stderr() => return Err(e.to_string()),
-        Err(e) => {
-            print!("{e}");
-            return Ok(());
-        }
-    };
+/// Run the host on the Wine startup thread with already-parsed arguments.
+pub(crate) fn run<B: BackendOps>(args: Args) -> Result<(), String> {
     init_logging();
-    let config = args.config()?;
+    let config = config::<B>(&args)?;
     match &config {
         Config::Imm { path, show_window } => {
             tracing::info!(backend = "imm", ime_path = %path, show_window, "starting IME host");
@@ -119,7 +62,7 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
         } => {
             tracing::info!(
                 backend = "tsf",
-                tip_clsid = %crate::tsf::registry::format_guid(*clsid),
+                tip_clsid = %crate::registry_core::format_guid(*clsid),
                 tip_dll = dll.as_deref().unwrap_or("<com>"),
                 ui_less,
                 wine_compat,
@@ -139,7 +82,7 @@ pub fn run(argv: Vec<String>) -> Result<(), String> {
     let Ok(bind) = signal_ready.blocking_recv() else {
         return reactor.join().map_err(|_| "RPC startup panicked")?;
     };
-    let mut engine = match Engine::start(config) {
+    let mut engine = match Engine::<B>::start(config) {
         Ok(engine) => engine,
         Err(e) => {
             drop(bind);

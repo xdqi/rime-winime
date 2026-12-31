@@ -17,7 +17,7 @@ thread_local! {
 const POINTER: i32 = 0x80004003u32 as i32;
 const UNEXPECTED: i32 = 0x8000ffffu32 as i32;
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn category(out: Out) -> i32 {
     let Some(out) = out.as_mut() else {
         return POINTER;
@@ -35,7 +35,7 @@ unsafe fn category(out: Out) -> i32 {
     }
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn language_bar(out: Out) -> i32 {
     let Some(out) = out.as_mut() else {
         return POINTER;
@@ -56,7 +56,7 @@ type Lookup = unsafe extern "win64" fn(w::HMODULE, w::PCSTR) -> w::FARPROC;
 static LOOKUP: OnceLock<Lookup> = OnceLock::new();
 static MSCTF: AtomicUsize = AtomicUsize::new(0);
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn wetype_lookup(module: w::HMODULE, name: w::PCSTR) -> w::FARPROC {
     if module as usize == MSCTF.load(Ordering::Acquire) && name as usize > u16::MAX as usize {
         let factory = match CStr::from_ptr(name.cast()).to_bytes() {

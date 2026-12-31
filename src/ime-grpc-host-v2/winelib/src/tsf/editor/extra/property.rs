@@ -157,7 +157,7 @@ pub(super) unsafe fn new(ed: &Editor, key: *const GUID, app: bool, out: Out) -> 
     ed.publish(face, (0, 0), out)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn get_type(this: Obj, out: *mut GUID) -> i32 {
     if invalid(out) {
         return POINTER;
@@ -171,7 +171,7 @@ unsafe fn get_type(this: Obj, out: *mut GUID) -> i32 {
 
 use store::composing;
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn get_value(this: Obj, ec: u32, range: Obj, out: *mut VARIANT) -> i32 {
     if invalid(out) {
         return POINTER;
@@ -241,7 +241,7 @@ unsafe fn change(
     ed.properties.write(key, span, value)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn set_value(this: Obj, ec: u32, range: Obj, v: *const VARIANT) -> i32 {
     change(this, ec, range, || {
         if invalid(v) {
@@ -256,7 +256,7 @@ unsafe fn set_value(this: Obj, ec: u32, range: Obj, v: *const VARIANT) -> i32 {
         Ok(Some(Value::Direct(Direct(copy))))
     })
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn set_store(this: Obj, ec: u32, range: Obj, store: Obj) -> i32 {
     change(this, ec, range, || {
         if store.is_null() {
@@ -266,7 +266,7 @@ unsafe fn set_store(this: Obj, ec: u32, range: Obj, store: Obj) -> i32 {
         Ok(Some(Value::Stored(owned)))
     })
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn clear(this: Obj, ec: u32, range: Obj) -> i32 {
     change(this, ec, range, || Ok(None))
 }
@@ -287,7 +287,7 @@ unsafe fn spans(ed: &Editor, key: u128) -> com::Result<Vec<Span>> {
     Ok(spans)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn enum_ranges(this: Obj, ec: u32, out: Out, target: Obj) -> i32 {
     if invalid(out) {
         return POINTER;
@@ -315,7 +315,7 @@ unsafe fn enum_ranges(this: Obj, ec: u32, out: Out, target: Obj) -> i32 {
     Snapshot::ranges(ed, &ranges, out)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn find_range(this: Obj, ec: u32, range: Obj, out: Out, anchor: i32) -> i32 {
     if invalid(out) {
         return POINTER;

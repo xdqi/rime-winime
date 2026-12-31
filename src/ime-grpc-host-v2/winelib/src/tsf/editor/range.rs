@@ -69,12 +69,12 @@ impl Editor {
     }
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn copy_range(this: Obj, out: Out) -> i32 {
     editor(this).range(object(this).span.get(), out)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn get_text(
     this: Obj,
     ec: u32,
@@ -112,7 +112,7 @@ unsafe fn get_text(
     }
     0
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn set_text(this: Obj, ec: u32, _: u32, p: *const u16, n: i32) -> i32 {
     let ed = editor(this);
     check!(ed, ec, true);
@@ -126,7 +126,7 @@ fn anchor((a, b): Span, which: i32) -> Option<usize> {
         _ => None,
     }
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn collapse(this: Obj, ec: u32, which: i32) -> i32 {
     let ed = editor(this);
     check!(ed, ec, false);
@@ -137,7 +137,7 @@ unsafe fn collapse(this: Obj, ec: u32, which: i32) -> i32 {
     o.span.set((p, p));
     0
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn empty(this: Obj, ec: u32, out: *mut i32) -> i32 {
     let ed = editor(this);
     check!(ed, ec, false);
@@ -175,19 +175,19 @@ unsafe fn compare(
     };
     0
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn compare_start(this: Obj, ec: u32, other: Obj, which: i32, out: *mut i32) -> i32 {
     compare(this, ec, other, which, out, false, false)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn compare_end(this: Obj, ec: u32, other: Obj, which: i32, out: *mut i32) -> i32 {
     compare(this, ec, other, which, out, true, false)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn equal_start(this: Obj, ec: u32, other: Obj, which: i32, out: *mut i32) -> i32 {
     compare(this, ec, other, which, out, false, true)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn equal_end(this: Obj, ec: u32, other: Obj, which: i32, out: *mut i32) -> i32 {
     compare(this, ec, other, which, out, true, true)
 }
@@ -211,16 +211,16 @@ pub(super) unsafe fn shift_to(this: Obj, ec: u32, other: Obj, which: i32, end: b
     });
     0
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn shift_start_to(this: Obj, ec: u32, other: Obj, which: i32) -> i32 {
     shift_to(this, ec, other, which, false)
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn shift_end_to(this: Obj, ec: u32, other: Obj, which: i32) -> i32 {
     shift_to(this, ec, other, which, true)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn shift_start(
     this: Obj,
     ec: u32,
@@ -243,7 +243,7 @@ unsafe fn shift_start(
     o.span.set((new, b));
     0
 }
-#[winelib::callback]
+#[api::callback]
 unsafe fn shift_end(this: Obj, ec: u32, by: i32, moved: *mut i32, halt: *const TF_HALTCOND) -> i32 {
     let ed = editor(this);
     check!(ed, ec, false);

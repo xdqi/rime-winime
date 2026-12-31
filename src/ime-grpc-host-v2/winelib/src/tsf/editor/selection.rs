@@ -58,7 +58,7 @@ pub(super) fn disconnect(link: &Weak<Selection>) {
     }
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn query(this: Obj, iid: *const GUID, out: Out) -> i32 {
     if invalid(out) {
         return INVALID;
@@ -75,14 +75,14 @@ unsafe fn query(this: Obj, iid: *const GUID, out: Out) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn add(this: Obj) -> u32 {
     let handle = std::mem::ManuallyDrop::new(Arc::from_raw(this.cast::<Selection>()));
     Arc::increment_strong_count(this.cast::<Selection>());
     Arc::strong_count(&handle) as u32
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn remove(this: Obj) -> u32 {
     let handle = Arc::from_raw(this.cast::<Selection>());
     (Arc::strong_count(&handle) - 1) as u32
@@ -94,7 +94,7 @@ macro_rules! forward {
     ($($name:ident($($arg:ident: $ty:ty),*) $(=> $out:ident)?;)*) => {
         $(
             #[allow(non_snake_case)]
-            #[winelib::callback]
+            #[api::callback]
             unsafe fn $name(this: Obj, $($arg: $ty),*) -> i32 {
                 let range = (*this.cast::<Selection>()).target();
                 if range.is_null() {

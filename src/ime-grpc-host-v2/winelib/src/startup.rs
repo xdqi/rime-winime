@@ -1,5 +1,10 @@
 //! Read Windows argv while the allocation is live. Never treat PE32 argv as host pointers.
-use crate::w;
+// `winelib_bindgen::app()` emits the Win32 table per ABI side instead of a
+// single top-level `w` module.
+#[cfg(winelib_target = "wow64")]
+use crate::win32::w;
+#[cfg(not(winelib_target = "wow64"))]
+use crate::win64::w;
 
 pub fn arguments() -> Result<Vec<String>, String> {
     let mut count = w::mem::new(0i32).map_err(|e| e.to_string())?;

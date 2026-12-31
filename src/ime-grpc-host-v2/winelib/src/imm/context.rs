@@ -1,7 +1,7 @@
 //! Snapshot the public HIMC buffers while they still belong to this STA.
 
 use super::{allocation, Session};
-use crate::w::{self, mem};
+use super::w::{self, mem};
 use crate::win_model::{Candidate, Composition, Context, Menu};
 use std::ptr;
 

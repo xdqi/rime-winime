@@ -117,7 +117,7 @@ impl Snapshot {
     }
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn copy(this: Obj, out: Out) -> i32 {
     let o = object(this);
     let Payload::Enum(snapshot) = &o.extra.payload else {
@@ -126,7 +126,7 @@ unsafe fn copy(this: Obj, out: Out) -> i32 {
     snapshot.clone().publish(editor(this), o.id, out)
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn next(this: Obj, count: u32, out: Out, fetched: *mut u32) -> i32 {
     if (fetched.is_null() && count != 1) || !fetched.is_aligned() {
         return POINTER;
@@ -150,7 +150,7 @@ unsafe fn next(this: Obj, count: u32, out: Out, fetched: *mut u32) -> i32 {
     i32::from(n < count) // S_FALSE on a short read, including EOF.
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn reset(this: Obj) -> i32 {
     let Payload::Enum(snapshot) = &object(this).extra.payload else {
         return INVALID;
@@ -159,7 +159,7 @@ unsafe fn reset(this: Obj) -> i32 {
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 unsafe fn skip(this: Obj, count: u32) -> i32 {
     let Payload::Enum(snapshot) = &object(this).extra.payload else {
         return INVALID;

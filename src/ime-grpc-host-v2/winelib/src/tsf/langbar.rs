@@ -5,8 +5,9 @@ use w::TF_LANGBARITEMINFO;
 
 mod enumeration;
 mod forward;
-#[cfg(winelib_target = "x86_64")]
-pub(super) mod system_menu;
+api::on_win64! {
+    pub(super) mod system_menu;
+}
 
 const INVALID: i32 = 0x80070057u32 as i32;
 const NO_INTERFACE: i32 = 0x80004002u32 as i32;

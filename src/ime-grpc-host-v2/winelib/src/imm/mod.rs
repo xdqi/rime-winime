@@ -6,8 +6,9 @@ mod dispatch;
 mod messages;
 mod selection;
 
-use crate::w::mem;
-use crate::{ime, w};
+use super::api;
+use api::{ime, w};
+use w::mem;
 use context::PageState;
 use std::marker::PhantomData;
 use std::ptr;
@@ -26,7 +27,15 @@ const WS_CHILD: u32 = 0x4000_0000;
 const SW_SHOW: i32 = 5;
 const SWP_SHOWWINDOW: u32 = 0x0040;
 
-use crate::{HWND_MESSAGE, HWND_TOPMOST};
+// Pseudo-handles differ only in width; the sign extension is implicit in PE32+.
+api::on_win32! {
+    const HWND_MESSAGE: w::HWND = winelib::wow64::Handle(-3isize as usize);
+    const HWND_TOPMOST: w::HWND = winelib::wow64::Handle(-1isize as usize);
+}
+api::on_win64! {
+    const HWND_MESSAGE: w::HWND = -3isize as w::HWND;
+    const HWND_TOPMOST: w::HWND = -1isize as w::HWND;
+}
 
 // The generated loader pins the DLL even if resolution fails. Cache the
 // binding and inquiry once per host, not one LoadLibrary reference per client.
@@ -59,7 +68,7 @@ fn last_error(operation: &str) -> String {
     format!("{operation} failed (Win32 {code})")
 }
 
-#[winelib::callback]
+#[api::callback]
 fn window_proc(hwnd: w::HWND, message: u32, wp: usize, lp: isize) -> isize {
     if messages::observe(hwnd, message, wp, lp) {
         return 0;
@@ -140,13 +149,9 @@ impl Session {
     }
 
     fn id(&self) -> usize {
-        #[cfg(winelib_target = "wow64")]
-        {
-            self.himc.0
-        }
-        #[cfg(not(winelib_target = "wow64"))]
-        {
-            self.himc as usize
+        api::select_abi! {
+            win32 => self.himc.0,
+            win64 => self.himc as usize,
         }
     }
 
@@ -249,10 +254,10 @@ impl Session {
             if !default.is_null() && default != self.window {
                 // Preserve the Wine DDI activation sequence. LPARAM is signed
                 // even when the PE32 token has its high bit set.
-                #[cfg(winelib_target = "wow64")]
-                let token = self.id() as i32 as isize;
-                #[cfg(not(winelib_target = "wow64"))]
-                let token = self.id() as isize;
+                let token = api::select_abi! {
+                    win32 => self.id() as i32 as isize,
+                    win64 => self.id() as isize,
+                };
                 w::SendMessageW(default, WM_IME_SETCONTEXT, 1, ISC_SHOWUIALL);
                 w::SendMessageW(default, WM_IME_SELECT, 1, token);
                 w::SendMessageW(default, WM_IME_NOTIFY, IMN_SETOPENSTATUS, 0);

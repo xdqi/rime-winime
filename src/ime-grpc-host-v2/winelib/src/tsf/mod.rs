@@ -1,10 +1,12 @@
 //! Single-apartment TSF engine. Only owned Rust values reach the reactor.
+use super::api;
 use crate::{
-    keys, w,
+    keys,
     win_menu::PageState,
     win_model::{Context, KeyEvent, Menu},
 };
 use std::{ffi::c_void, ptr};
+use api::{tip, w};
 use w::{mem, GUID};
 mod storage;
 use storage::*;
@@ -20,7 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use w::com::{self, Interface};
 use w::TF_PRESERVEDKEY as Preserved;
-pub(crate) const WETYPE: u128 = 0x86598fb9_66a2_463e_b9c2_aeb906d477ad;
+pub(crate) const WETYPE: u128 = crate::registry_core::WETYPE;
 const GOOGLE_JA: u128 = 0xd5a86fd5_5308_47ea_ad16_9c4eb160ec3c;
 const SOGOU: u128 = 0xe7ea138e_69f8_11d7_a6ea_00065b844310;
 const UNKNOWN: u128 = 0x00000000_0000_0000_c000_000000000046;
@@ -34,7 +36,7 @@ fn value(g: &GUID) -> u128 {
 }
 
 macro_rules! stubs {($($name:ident($($arg:ty),*);)*)=>{$(
- #[winelib::callback] unsafe fn $name(_:Obj,$(_:$arg),*)->i32{NOT_IMPL}
+ #[api::callback] unsafe fn $name(_:Obj,$(_:$arg),*)->i32{NOT_IMPL}
 )*};}
 unsafe fn discard(slot: &Cell<Obj>) {
     let old = slot.replace(ptr::null_mut());
@@ -51,12 +53,26 @@ macro_rules! unused {
     )*};
 }
 
+// The pasting target is created as a message-only window.
+api::on_win32! {
+    const HWND_MESSAGE: w::HWND = winelib::wow64::Handle(-3isize as usize);
+}
+api::on_win64! {
+    const HWND_MESSAGE: w::HWND = -3isize as w::HWND;
+}
+// Native x64 TIP factories and the desktop system menu item only exist on Win64.
+api::on_win64! {
+    type FactoriesSlot = Option<factories::Factories>;
+    mod factories;
+}
+api::on_win32! {
+    type FactoriesSlot = ();
+}
+
 #[cfg(tsf_controls)]
 pub(crate) mod controls;
 mod editor;
 mod events;
-#[cfg(winelib_target = "x86_64")]
-mod factories;
 mod langbar;
 mod paste;
 mod profile;
@@ -114,7 +130,7 @@ unsafe fn load_tip(clsid: u128, path: Option<&str>) -> Result<com::ITfTextInputP
     let Some(path) = path else {
         return create(clsid).map_err(|hr| format!("CoCreateInstance(TIP): {hr:#x}"));
     };
-    let server = crate::tip::Factory::load_resident(path).map_err(|e| e.to_string())?;
+    let server = tip::Factory::load_resident(path).map_err(|e| e.to_string())?;
     let cls = mem::new(guid(clsid)).map_err(|e| e.to_string())?;
     let iid = mem::new(com::IClassFactory::IID).map_err(|e| e.to_string())?;
     let mut slot = mem::new(0 as _).map_err(|e| e.to_string())?;
@@ -141,8 +157,7 @@ pub(crate) struct Session {
     profile: Option<profile::Profile>,
     activation: Option<ui_less::Activation>,
     tip: Option<com::ITfTextInputProcessor>,
-    #[cfg(winelib_target = "x86_64")]
-    _factories: Option<factories::Factories>,
+    _factories: FactoriesSlot,
     native: Option<(com::ITfDocumentMgr, com::ITfContext)>,
     focused: bool,
     reusable: bool,
@@ -162,8 +177,7 @@ impl Session {
         wine_compat: bool,
         show_window: bool,
     ) -> Result<Self, String> {
-        if wine_compat && (!cfg!(winelib_target = "x86_64") || !matches!(clsid, WETYPE | GOOGLE_JA))
-        {
+        if wine_compat && (!api::IS_WIN64 || !matches!(clsid, WETYPE | GOOGLE_JA)) {
             return Err(
                 "--tsf-wine-compat requires native x64 WeType or Google Japanese Input".into(),
             );
@@ -198,10 +212,11 @@ impl Session {
             if let Some(selected) = &profile {
                 let _ = profile::category_atom(value(&selected.record().catid));
             }
-            #[cfg(winelib_target = "x86_64")]
-            if wine_compat {
-                langbar::system_menu::install(&host.state.langbar)
-                    .map_err(|hr| format!("TSF system menu: {hr:#x}"))?;
+            api::on_win64! {
+                if wine_compat {
+                    langbar::system_menu::install(&host.state.langbar)
+                        .map_err(|hr| format!("TSF system menu: {hr:#x}"))?;
+                }
             }
             let paste = paste::Target::open(show_window)?;
             // Install the teardown guard before calling into the TIP. Even a
@@ -213,8 +228,10 @@ impl Session {
                 profile: None,
                 activation: Some(activation),
                 tip: None,
-                #[cfg(winelib_target = "x86_64")]
-                _factories: None,
+                _factories: api::select_abi! {
+                    win32 => (),
+                    win64 => None,
+                },
                 native: None,
                 focused: false,
                 // Same narrow headless UI-less profile as win_tsf::tip_policy::reusable_sta.
@@ -228,9 +245,10 @@ impl Session {
                 _apartment: apartment,
             };
             let tip = load_tip(clsid, dll)?;
-            #[cfg(winelib_target = "x86_64")]
-            if wine_compat {
-                session._factories = Some(factories::Factories::attach(clsid, &session.host)?);
+            api::on_win64! {
+                if wine_compat {
+                    session._factories = Some(factories::Factories::attach(clsid, &session.host)?);
+                }
             }
             const TF_TMAE_COMLESS: u32 = 8;
             let mut flags = if ui_less { thread_mgr_wrap::UI_ONLY } else { 0 };
@@ -264,7 +282,7 @@ impl Session {
                 }
             }
             tracing::debug!(
-                clsid = %registry::format_guid(clsid),
+                clsid = %crate::registry_core::format_guid(clsid),
                 ui_less,
                 wine_compat,
                 show_window,

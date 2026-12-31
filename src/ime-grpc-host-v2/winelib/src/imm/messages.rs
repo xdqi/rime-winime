@@ -2,7 +2,7 @@
 
 use super::context::{read_text, GCS_RESULTSTR};
 use super::Session;
-use crate::{ime, w};
+use super::{api, ime, w};
 use std::cell::RefCell;
 
 const WM_CHAR: u32 = 0x0102;
@@ -14,7 +14,7 @@ const MAX_PUMP_MESSAGES: usize = 256;
 // The ELF caller is 64-bit in both cases. Check the PE record, including the
 // alignment gap before the first TRANSMSG in a PE32+ TRANSMSGLIST.
 const _: () = {
-    let word = if cfg!(winelib_target = "wow64") { 4 } else { 8 };
+    let word = api::POINTER_WIDTH / 8;
     assert!(size_of::<ime::ImeInfo>() == 28);
     assert!(size_of::<ime::TransMsg>() == 3 * word);
     assert!(std::mem::offset_of!(ime::TransMsg, wparam) == word);
@@ -23,13 +23,15 @@ const _: () = {
     assert!(size_of::<ime::TransMsgList>() == (1 + 256 * 3) * word);
 };
 
-#[cfg(winelib_target = "wow64")]
-fn params(wp: u32, lp: i32) -> (usize, isize) {
-    (wp as usize, lp as isize)
+api::on_win32! {
+    fn params(wp: u32, lp: i32) -> (usize, isize) {
+        (wp as usize, lp as isize)
+    }
 }
-#[cfg(not(winelib_target = "wow64"))]
-fn params(wp: usize, lp: isize) -> (usize, isize) {
-    (wp, lp)
+api::on_win64! {
+    fn params(wp: usize, lp: isize) -> (usize, isize) {
+        (wp, lp)
+    }
 }
 
 use super::batch::Batch;

@@ -102,8 +102,10 @@ pub(super) unsafe fn check() -> com::Result<()> {
         profile: None,
         activation: Some(activation),
         tip: None,
-        #[cfg(winelib_target = "x86_64")]
-        _factories: None,
+        _factories: api::select_abi! {
+            win32 => (),
+            win64 => None,
+        },
         native: None,
         focused: false,
         reusable: false,
@@ -117,8 +119,9 @@ pub(super) unsafe fn check() -> com::Result<()> {
     };
     let monitor = Monitor::default().into_com()?;
     bar(&session.host, monitor.cast()?)?;
-    #[cfg(winelib_target = "x86_64")]
-    langbar::system_menu::check(&session.host)?;
+    api::on_win64! {
+        langbar::system_menu::check(&session.host)?;
+    }
     let keys = session.manager().cast::<com::ITfKeystrokeMgr>()?;
     keys.AdviseKeyEventSink(client, Some(&monitor.cast()?), true)?;
     let id = mem::new(guid(ITEM)).map_err(|_| OOM)?;

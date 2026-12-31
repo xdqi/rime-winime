@@ -28,9 +28,10 @@ unsafe fn requested(count: u32, filter: *const GUID) -> com::Result<bool> {
     if invalid(filter) || count > 4096 {
         return Err(INVALID);
     }
-    #[cfg(winelib_target = "wow64")]
-    if ConstSlot::try_from_ptr(filter.wrapping_add(count as usize - 1)).is_err() {
-        return Err(INVALID);
+    api::on_win32! {
+        if ConstSlot::try_from_ptr(filter.wrapping_add(count as usize - 1)).is_err() {
+            return Err(INVALID);
+        }
     }
     Ok((0..count as usize).any(|i| value(&*filter.add(i)) == COMPOSING))
 }
@@ -82,12 +83,12 @@ unsafe fn request(
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn supported(this: Obj, flags: u32, count: u32, filter: *const GUID) -> i32 {
     request(document!(this), None, false, count, filter, flags)
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn at_position(
     this: Obj,
     pos: i32,
@@ -105,7 +106,7 @@ pub(super) unsafe fn at_position(
     )
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn transitioning(
     this: Obj,
     pos: i32,
@@ -123,7 +124,7 @@ pub(super) unsafe fn transitioning(
     )
 }
 
-#[winelib::callback]
+#[api::callback]
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn find_next(
     this: Obj,
@@ -174,7 +175,7 @@ pub(super) unsafe fn find_next(
     0
 }
 
-#[winelib::callback]
+#[api::callback]
 pub(super) unsafe fn retrieve(
     this: Obj,
     count: u32,

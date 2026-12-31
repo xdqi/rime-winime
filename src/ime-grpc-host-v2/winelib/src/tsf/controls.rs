@@ -243,8 +243,9 @@ unsafe fn check() -> com::Result<()> {
             &mut *native_cookie,
         )
     })?)?;
-    #[cfg(winelib_target = "x86_64")]
-    editor::selection::check(&native)?;
+    api::on_win64! {
+        editor::selection::check(&native)?;
+    }
     let context = editor.context(native.as_raw());
     let store = editor.store(Window::default());
     let client = Client {

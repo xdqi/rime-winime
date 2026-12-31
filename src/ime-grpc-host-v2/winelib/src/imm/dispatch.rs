@@ -2,7 +2,8 @@
 
 use super::context::GCS_COMPSTR;
 use super::Session;
-use crate::{keys, w, win_model::KeyEvent};
+use super::w;
+use crate::{keys, win_model::KeyEvent};
 use xkeysym::key as xk;
 
 const RELEASE: u32 = 1 << 30;
