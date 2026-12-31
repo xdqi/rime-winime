@@ -40,47 +40,38 @@ def mapped(proc, candidate_sets):
     return False
 
 
-def bundle_module_sets(bundle):
-    # Fail closed on mixed single-ELF and legacy bundles.
-    single_x64 = bundle / 'ime_winelib_x64.dll'
-    single_wow64 = bundle / 'ime_winelib_wow64.dll'
-    native = bundle / 'ime_winelib.exe.so'
-    mixed = bundle / 'x86_64-unix/winelib_bridge.so'
-    legacy = bundle / 'ime_companion.dll'
-    legacy_present = any(
-        p.exists() or p.is_symlink()
-        for p in (
-            native,
-            bundle / 'ime_winelib.exe',
-            mixed,
-            bundle / 'i386-windows/winelib_bridge.dll',
-            bundle / 'i386-windows/ime_winelib.exe',
-            legacy,
-        )
-    )
-    single_files = [p for p in (single_x64, single_wow64) if p.exists() or p.is_symlink()]
-    if single_files:
-        if legacy_present:
-            raise RuntimeError('mixed single-ELF and legacy Winelib bundle')
-        sets = []
-        for path in single_files:
-            if not path.is_file():
-                raise RuntimeError(f'invalid single-ELF module: {path.name}')
-            sets.append({path.stat().st_ino: path})
-        return sets
+PAYLOADS = ('ime_winelib.dll', 'ime_winelib_x64.dll', 'ime_winelib_wow64.dll')
+LEGACY = (
+    'ime_winelib.exe.so',
+    'ime_winelib.exe',
+    'x86_64-unix/winelib_bridge.so',
+    'i386-windows/winelib_bridge.dll',
+    'i386-windows/ime_winelib.exe',
+    'ime_companion.dll',
+    '.winelib-files',
+)
 
-    if mixed.is_file():
-        if native.exists() or legacy.exists():
-            raise RuntimeError('mixed Winelib bundle')
-        paths = (mixed, bundle / 'i386-windows/winelib_bridge.dll', bundle / 'i386-windows/ime_winelib.exe')
-    elif legacy.is_file():
-        paths = (native, legacy)
-    else:
-        paths = (native,)
-    modules = {path.stat().st_ino: path for path in paths}
-    if len(modules) != len(paths):
-        raise RuntimeError('expected distinct host modules')
-    return [modules]
+
+def bundle_module_sets(bundle):
+    # Only single-ELF bundles are supported: one payload, no legacy multi-file layout.
+    def present(path):
+        return path.exists() or path.is_symlink()
+
+    payloads = [bundle / name for name in PAYLOADS if present(bundle / name)]
+    legacy = any(present(bundle / name) for name in LEGACY)
+    if legacy:
+        raise RuntimeError(
+            'mixed single-ELF and legacy Winelib bundle' if payloads
+            else 'legacy non-single-ELF Winelib bundles are not supported'
+        )
+    if not payloads:
+        raise RuntimeError('expected a single-ELF host module in bundle')
+    if len(payloads) != 1:
+        raise RuntimeError('refusing bundle with multiple host payloads')
+    path = payloads[0]
+    if not path.is_file():
+        raise RuntimeError(f'invalid single-ELF module: {path.name}')
+    return [{path.stat().st_ino: path}]
 
 
 def find_owner(group, bundle, prefix, stack):
