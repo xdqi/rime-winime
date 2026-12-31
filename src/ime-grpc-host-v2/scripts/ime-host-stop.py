@@ -17,35 +17,58 @@ def service_group(proc):
     raise RuntimeError('cgroup v2 is required')
 
 
-def mapped(proc, required):
+def mapped(proc, candidate_sets):
     # On btrfs the maps device can differ from stat(). Resolve each candidate
     # in the owner's mount namespace, then compare both stat identities.
-    remaining = required.copy()
+    remaining = [modules.copy() for modules in candidate_sets]
     with (proc / 'maps').open('rb') as maps:
         for line in maps:
             fields = line.rstrip(b'\n').split(None, 5)
             if len(fields) != 6 or not fields[5].startswith(b'/'):
                 continue
             inode = int(fields[4])
-            if inode not in remaining:
-                continue
-            path = proc / 'root' / os.fsdecode(fields[5].lstrip(b'/'))
-            if path.samefile(remaining[inode]):
-                del remaining[inode]
-                if not remaining:
-                    return True
+            path = None
+            for req in remaining:
+                if inode not in req:
+                    continue
+                if path is None:
+                    path = proc / 'root' / os.fsdecode(fields[5].lstrip(b'/'))
+                if path.samefile(req[inode]):
+                    del req[inode]
+                    if not req:
+                        return True
     return False
 
 
-def find_owner(group, bundle, prefix, stack):
-    if not group.startswith('/') or '..' in Path(group).parts or not group.endswith('.service'):
-        raise RuntimeError('expected a dedicated system service cgroup')
-    procs = Path('/sys/fs/cgroup') / group.lstrip('/') / 'cgroup.procs'
-    # Fail closed on ambiguous bundles. The direct native launcher is a
-    # script, not a mapped object. Its ELF module identifies the Wine owner.
+def bundle_module_sets(bundle):
+    # Fail closed on mixed single-ELF and legacy bundles.
+    single_x64 = bundle / 'ime_winelib_x64.dll'
+    single_wow64 = bundle / 'ime_winelib_wow64.dll'
     native = bundle / 'ime_winelib.exe.so'
     mixed = bundle / 'x86_64-unix/winelib_bridge.so'
     legacy = bundle / 'ime_companion.dll'
+    legacy_present = any(
+        p.exists() or p.is_symlink()
+        for p in (
+            native,
+            bundle / 'ime_winelib.exe',
+            mixed,
+            bundle / 'i386-windows/winelib_bridge.dll',
+            bundle / 'i386-windows/ime_winelib.exe',
+            legacy,
+        )
+    )
+    single_files = [p for p in (single_x64, single_wow64) if p.exists() or p.is_symlink()]
+    if single_files:
+        if legacy_present:
+            raise RuntimeError('mixed single-ELF and legacy Winelib bundle')
+        sets = []
+        for path in single_files:
+            if not path.is_file():
+                raise RuntimeError(f'invalid single-ELF module: {path.name}')
+            sets.append({path.stat().st_ino: path})
+        return sets
+
     if mixed.is_file():
         if native.exists() or legacy.exists():
             raise RuntimeError('mixed Winelib bundle')
@@ -55,8 +78,18 @@ def find_owner(group, bundle, prefix, stack):
     else:
         paths = (native,)
     modules = {path.stat().st_ino: path for path in paths}
-    if len(modules) != len(paths) or not os.path.isabs(prefix):
-        raise RuntimeError('expected distinct host modules and an absolute WINEPREFIX')
+    if len(modules) != len(paths):
+        raise RuntimeError('expected distinct host modules')
+    return [modules]
+
+
+def find_owner(group, bundle, prefix, stack):
+    if not group.startswith('/') or '..' in Path(group).parts or not group.endswith('.service'):
+        raise RuntimeError('expected a dedicated system service cgroup')
+    procs = Path('/sys/fs/cgroup') / group.lstrip('/') / 'cgroup.procs'
+    if not os.path.isabs(prefix):
+        raise RuntimeError('expected an absolute WINEPREFIX')
+    module_sets = bundle_module_sets(bundle)
     owners = []
     for pid in sorted(set(map(int, procs.read_text().split()))):
         proc = Path('/proc') / str(pid)
@@ -66,7 +99,7 @@ def find_owner(group, bundle, prefix, stack):
             stack.callback(os.close, fd)
             if proc.stat().st_uid != os.geteuid() or service_group(proc) != group:
                 continue
-            if not mapped(proc, modules):
+            if not mapped(proc, module_sets):
                 continue
             if b'WINEPREFIX=' + os.fsencode(prefix) not in (proc / 'environ').read_bytes().split(b'\0'):
                 raise RuntimeError('host prefix differs from service configuration')

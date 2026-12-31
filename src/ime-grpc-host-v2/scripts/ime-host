@@ -1,28 +1,498 @@
-#!/bin/sh
-# Launch only a complete, trusted bundle inside an already isolated Wine environment.
-set -eu
-fail() { echo "ime-host: $*" >&2; exit 1; }
-case ${WINEPREFIX:-} in
-    /*) ;;
-    *) fail 'set WINEPREFIX to an absolute, dedicated prefix' ;;
-esac
-[ -f "$WINEPREFIX/system.reg" ] || fail 'prefix not provisioned'
-if [ "${WINELOADER+x}" ]; then
-    case $WINELOADER in
-        /*) [ -f "$WINELOADER" ] && [ -x "$WINELOADER" ] || fail 'WINELOADER is not executable' ;;
-        *) fail 'WINELOADER must be an absolute path' ;;
-    esac
-fi
-launcher=$(realpath -e "$0") || fail 'cannot locate launcher'
-bin=$(dirname "$launcher")
-[ ! -e "$bin/ime_companion.dll" ] || fail 'mixed direct and legacy bundle'
-export WINEDLLPATH="$bin${WINEDLLPATH:+:$WINEDLLPATH}"
-if [ -f "$bin/i386-windows/ime_winelib.exe" ]; then
-    [ ! -e "$bin/ime_winelib.exe.so" ] || fail 'mixed architectures'
-    for file in i386-windows/winelib_bridge.dll x86_64-unix/winelib_bridge.so; do
-        [ -f "$bin/$file" ] || fail "missing $file"
-    done
-    exec "${WINELOADER:-wine}" "$bin/i386-windows/ime_winelib.exe" "$@"
-fi
-[ -f "$bin/ime_winelib.exe.so" ] && [ -x "$bin/ime_winelib.exe" ] || fail 'incomplete native bundle'
-exec "$bin/ime_winelib.exe" "$@"
+#!/usr/bin/python3 -I
+"""Launch a trusted single-ELF Winelib host bundle inside an isolated Wine prefix."""
+
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import sys
+import uuid
+
+DEFAULT_IME_PATH = r"C:\Windows\system32\SogouPY.ime"
+PAYLOAD_X64 = "ime_winelib_x64.dll"
+PAYLOAD_WOW64 = "ime_winelib_wow64.dll"
+LEGACY_FILES = (
+    "ime_companion.dll",
+    "ime_winelib.exe",
+    "ime_winelib.exe.so",
+    "i386-windows/ime_winelib.exe",
+    "i386-windows/winelib_bridge.dll",
+    "x86_64-unix/winelib_bridge.so",
+)
+ARCH_ALIASES = {
+    "win64": "x64",
+    "x64": "x64",
+    "x86_64": "x64",
+    "64": "x64",
+    "wow64": "wow64",
+    "win32": "wow64",
+    "x86": "wow64",
+    "32": "wow64",
+}
+VALUE_OPTIONS = {
+    "--bind",
+    "--ime-type",
+    "--ime-path",
+    "--tip-clsid",
+    "--tip-name",
+    "--tip-dll",
+}
+REG_SECTION_RE = re.compile(r"^\[([^\]]+)\]")
+ENV_TRUE = {"1", "true", "yes", "y", "on"}
+ENV_FALSE = {"", "0", "false", "no", "n", "off"}
+
+
+class LaunchError(RuntimeError):
+    """Fail-closed validation or dispatch error before entering Wine."""
+
+
+def parse_bool_env(env, name):
+    raw = env.get(name)
+    if raw is None:
+        return False
+    low = raw.strip().lower()
+    if low in ENV_TRUE:
+        return True
+    if low in ENV_FALSE:
+        return False
+    raise LaunchError(f"invalid boolean value for {name}: {raw!r}")
+
+
+def parse_arch(raw):
+    value = ARCH_ALIASES.get(raw.strip().lower())
+    if value is None:
+        raise LaunchError(
+            f"unsupported architecture {raw!r}; expected win64 or wow64"
+        )
+    return value
+
+
+def is_elf64_exec(path):
+    if not path.is_file() or not os.access(path, os.X_OK):
+        return False
+    try:
+        with path.open("rb") as f:
+            header = f.read(5)
+    except OSError:
+        return False
+    return header == b"\x7fELF\x02"
+
+
+def discover_payloads(bundle):
+    for rel in LEGACY_FILES:
+        if (bundle / rel).exists() or (bundle / rel).is_symlink():
+            raise LaunchError(f"mixed legacy and single-ELF bundle (found {rel})")
+    payloads = {}
+    for arch, name in (("x64", PAYLOAD_X64), ("wow64", PAYLOAD_WOW64)):
+        candidate = bundle / name
+        if candidate.exists() or candidate.is_symlink():
+            if not is_elf64_exec(candidate):
+                raise LaunchError(f"invalid or non-executable ELF64 payload: {name}")
+            payloads[arch] = candidate
+    if not payloads:
+        raise LaunchError("incomplete single-ELF bundle (no host payload found)")
+    return payloads
+
+
+def parse_argv(argv, env):
+    explicit_arch = None
+    ime_type = env.get("GRPC_IME_TYPE")
+    ime_path = env.get("GRPC_IME_PATH")
+    tip_dll = env.get("GRPC_TIP_DLL")
+    tip_clsid = env.get("GRPC_TIP_CLSID")
+    tsf_wine_compat = parse_bool_env(env, "GRPC_TSF_WINE_COMPAT")
+    help_or_version = False
+    check_tsf = False
+    forwarded = []
+
+    i = 0
+    end_opts = False
+    while i < len(argv):
+        arg = argv[i]
+        if end_opts:
+            forwarded.append(arg)
+            i += 1
+            continue
+        if arg == "--":
+            end_opts = True
+            forwarded.append(arg)
+            i += 1
+            continue
+        if arg == "--arch" or arg.startswith("--arch="):
+            if arg == "--arch":
+                if i + 1 >= len(argv):
+                    raise LaunchError("--arch requires a value (win64 or wow64)")
+                val = argv[i + 1]
+                i += 2
+            else:
+                val = arg.split("=", 1)[1]
+                i += 1
+            parsed = parse_arch(val)
+            if explicit_arch is not None and explicit_arch != parsed:
+                raise LaunchError("conflicting --arch values")
+            explicit_arch = parsed
+            continue
+
+        forwarded.append(arg)
+        if arg in ("-h", "--help", "-V", "--version"):
+            help_or_version = True
+            i += 1
+            continue
+        if arg == "--check-tsf":
+            check_tsf = True
+            i += 1
+            continue
+        if arg == "--tsf-wine-compat":
+            tsf_wine_compat = True
+            i += 1
+            continue
+
+        matched_opt = None
+        val = None
+        if arg in VALUE_OPTIONS:
+            matched_opt = arg
+            if i + 1 < len(argv):
+                val = argv[i + 1]
+                forwarded.append(val)
+                i += 2
+            else:
+                i += 1
+        else:
+            for opt in VALUE_OPTIONS:
+                if arg.startswith(opt + "="):
+                    matched_opt = opt
+                    val = arg.split("=", 1)[1]
+                    break
+            i += 1
+
+        if matched_opt == "--ime-type" and val is not None:
+            ime_type = val
+        elif matched_opt == "--ime-path" and val is not None:
+            ime_path = val
+        elif matched_opt == "--tip-dll" and val is not None:
+            tip_dll = val
+        elif matched_opt == "--tip-clsid" and val is not None:
+            tip_clsid = val
+
+    if explicit_arch is None and env.get("GRPC_IME_ARCH"):
+        explicit_arch = parse_arch(env["GRPC_IME_ARCH"])
+
+    return {
+        "explicit_arch": explicit_arch,
+        "ime_type": (ime_type or "imm").strip().lower(),
+        "ime_path": ime_path if ime_path is not None else DEFAULT_IME_PATH,
+        "tip_dll": tip_dll,
+        "tip_clsid": tip_clsid,
+        "tsf_wine_compat": tsf_wine_compat,
+        "help_or_version": help_or_version,
+        "check_tsf": check_tsf,
+        "forwarded": forwarded,
+    }
+
+
+def resolve_windows_path(prefix, win_path):
+    if not win_path or "\0" in win_path:
+        return None
+    normalized = win_path.strip().strip('"')
+    # Expand common Wine system variables found in registry InprocServer32 values.
+    low = normalized.lower()
+    for var in ("%systemroot%", "%windir%"):
+        if low.startswith(var):
+            normalized = r"C:\windows" + normalized[len(var):]
+            break
+    if len(normalized) < 3 or not normalized[0].isascii() or not normalized[0].isalpha():
+        return None
+    if normalized[1] != ":" or normalized[2] not in ("\\", "/"):
+        return None
+    drive = normalized[0].lower()
+    rest = normalized[3:].replace("/", "\\")
+    parts = [p for p in rest.split("\\") if p and p != "."]
+    if any(p == ".." for p in parts):
+        return None
+
+    root = prefix / "dosdevices" / f"{drive}:"
+    if not root.exists():
+        if drive == "c" and (prefix / "drive_c").is_dir():
+            root = prefix / "drive_c"
+        else:
+            return None
+
+    cur = root
+    for part in parts:
+        direct = cur / part
+        if direct.exists():
+            cur = direct
+            continue
+        if not cur.is_dir():
+            return None
+        target = part.lower()
+        found = None
+        try:
+            with os.scandir(cur) as entries:
+                for entry in entries:
+                    if entry.name.lower() == target:
+                        found = Path(entry.path)
+                        break
+        except OSError:
+            return None
+        if found is None:
+            return None
+        cur = found
+    return cur if cur.is_file() else None
+
+
+def pe_arch(path):
+    try:
+        with path.open("rb") as f:
+            dos = f.read(64)
+            if len(dos) != 64 or dos[:2] != b"MZ":
+                return None
+            e_lfanew = struct.unpack_from("<I", dos, 60)[0]
+            f.seek(e_lfanew)
+            pe = f.read(6)
+    except OSError:
+        return None
+    if len(pe) != 6 or pe[:4] != b"PE\0\0":
+        return None
+    machine = struct.unpack_from("<H", pe, 4)[0]
+    if machine == 0x8664:
+        return "x64"
+    if machine == 0x014C:
+        return "wow64"
+    return None
+
+
+def detect_dll_arch(prefix, win_path):
+    resolved = resolve_windows_path(prefix, win_path)
+    if resolved is not None:
+        return pe_arch(resolved), resolved
+
+    # Under WoW64, C:\windows\system32\... redirects to syswow64 when absent in system32.
+    norm = win_path.strip().replace("/", "\\")
+    low = norm.lower()
+    marker = ":\\windows\\system32\\"
+    idx = low.find(marker)
+    if idx == 1:
+        alt = norm[: idx + 1] + "\\windows\\syswow64\\" + norm[idx + len(marker):]
+        alt_path = resolve_windows_path(prefix, alt)
+        if alt_path is not None and pe_arch(alt_path) == "wow64":
+            return "wow64", alt_path
+    return None, None
+
+
+def normalize_clsid(raw):
+    if not raw:
+        return None
+    try:
+        parsed = uuid.UUID(raw.strip())
+    except ValueError:
+        return None
+    if parsed.int == 0:
+        return None
+    return "{" + str(parsed).lower() + "}"
+
+
+def unescape_reg_string(raw):
+    out = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and i + 1 < len(raw):
+            nxt = raw[i + 1]
+            if nxt in ("\\", '"'):
+                out.append(nxt)
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def detect_clsid_views(prefix, raw_clsid):
+    clsid = normalize_clsid(raw_clsid)
+    if clsid is None:
+        return {}
+    key_x64 = f"software\\\\classes\\\\clsid\\\\{clsid}\\\\inprocserver32"
+    key_wow64 = f"software\\\\classes\\\\wow6432node\\\\clsid\\\\{clsid}\\\\inprocserver32"
+    views = {}
+    for reg_name in ("system.reg", "user.reg"):
+        reg_file = prefix / reg_name
+        if not reg_file.is_file():
+            continue
+        current = None
+        try:
+            with reg_file.open("r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("["):
+                        m = REG_SECTION_RE.match(line)
+                        if not m:
+                            current = None
+                            continue
+                        sec = m.group(1).lower()
+                        if sec == key_x64:
+                            current = "x64"
+                        elif sec == key_wow64:
+                            current = "wow64"
+                        else:
+                            current = None
+                        continue
+                    if current is None:
+                        continue
+                    stripped = line.strip()
+                    if stripped == "@=-":
+                        views.pop(current, None)
+                    elif stripped.startswith('@="') and stripped.endswith('"') and len(stripped) >= 4:
+                        val = unescape_reg_string(stripped[3:-1]).strip()
+                        if val:
+                            views[current] = val
+        except OSError:
+            continue
+    return views
+
+
+def select_arch(prefix, payloads, opts):
+    explicit = opts["explicit_arch"]
+    if explicit is not None:
+        if explicit not in payloads:
+            raise LaunchError(f"requested {explicit} host, but payload is not in this bundle")
+        if opts["help_or_version"] or opts["check_tsf"]:
+            return explicit
+        # Cross-check explicit target DLL only when not relying on WoW64 system32 redirection.
+        target_dll = opts["tip_dll"] if opts["ime_type"] == "tsf" else opts["ime_path"]
+        if opts["ime_type"] == "imm" or (opts["ime_type"] == "tsf" and target_dll):
+            norm_low = (target_dll or "").strip().replace("/", "\\").lower()
+            is_wow64_redirect = explicit == "wow64" and ":\\windows\\system32\\" in norm_low
+            if not is_wow64_redirect:
+                detected, resolved = detect_dll_arch(prefix, target_dll)
+                if detected is not None and detected != explicit:
+                    raise LaunchError(
+                        f"target {resolved} is {detected}, conflicting with --arch {explicit}"
+                    )
+        return explicit
+
+    if opts["help_or_version"]:
+        return "x64" if "x64" in payloads else "wow64"
+
+    if opts["check_tsf"]:
+        if len(payloads) == 1:
+            return next(iter(payloads))
+        raise LaunchError("--check-tsf in a unified bundle requires --arch win64 or --arch wow64")
+
+    detected = None
+    if opts["ime_type"] == "imm":
+        detected, resolved = detect_dll_arch(prefix, opts["ime_path"])
+        if detected is None and resolved is not None:
+            raise LaunchError(f"target {resolved} is not a supported x64 or PE32 Windows binary")
+    elif opts["ime_type"] == "tsf":
+        if opts["tip_dll"]:
+            detected, resolved = detect_dll_arch(prefix, opts["tip_dll"])
+            if detected is None and resolved is not None:
+                raise LaunchError(f"target {resolved} is not a supported x64 or PE32 Windows binary")
+        elif opts["tip_clsid"]:
+            views = detect_clsid_views(prefix, opts["tip_clsid"])
+            if len(views) == 1:
+                detected = next(iter(views))
+            elif len(views) == 2:
+                if opts["tsf_wine_compat"]:
+                    detected = "x64"
+                elif len(payloads) == 1:
+                    detected = next(iter(payloads))
+                else:
+                    raise LaunchError(
+                        "TIP CLSID is registered for both 64-bit and 32-bit; specify --arch win64 or --arch wow64"
+                    )
+
+    if detected is not None:
+        if detected not in payloads:
+            raise LaunchError(
+                f"target IME requires {detected}, but this bundle only includes {', '.join(sorted(payloads))}"
+            )
+        return detected
+
+    if len(payloads) == 1:
+        # Let the sole payload report missing DLLs or invalid CLI options directly.
+        return next(iter(payloads))
+
+    raise LaunchError(
+        "cannot determine IME architecture (missing DLL or unregistered CLSID); "
+        "check path/CLSID or specify --arch win64 or --arch wow64"
+    )
+
+
+def derive_wine_libdir(env):
+    explicit = env.get("WINE_LIBDIR")
+    if explicit is not None:
+        p = Path(explicit)
+        if not p.is_absolute() or not p.is_dir():
+            raise LaunchError("WINE_LIBDIR must be an absolute directory")
+        return p
+
+    loader = env.get("WINELOADER")
+    if loader:
+        loader_path = Path(loader)
+        if not loader_path.is_absolute() or not loader_path.is_file() or not os.access(loader_path, os.X_OK):
+            raise LaunchError("WINELOADER must be an absolute executable path")
+    else:
+        found = shutil.which("wine", path=env.get("PATH", ""))
+        if not found:
+            return None
+        loader_path = Path(found)
+
+    for candidate_loader in (loader_path, loader_path.resolve()):
+        if candidate_loader.parent.name != "bin":
+            continue
+        root = candidate_loader.parent.parent
+        for rel in ("lib/wine", "lib64/wine", "lib/x86_64-linux-gnu/wine"):
+            libdir = root / rel
+            if (libdir / "x86_64-unix/ntdll.so").is_file():
+                return libdir
+    return None
+
+
+def prepare_environment(env, arch):
+    out = env.copy()
+    libdir = derive_wine_libdir(out)
+    if libdir is not None:
+        out["WINE_LIBDIR"] = str(libdir)
+        if arch == "wow64":
+            unix_dir = str(libdir / "x86_64-unix")
+            existing = out.get("LD_LIBRARY_PATH")
+            out["LD_LIBRARY_PATH"] = f"{unix_dir}:{existing}" if existing else unix_dir
+    return out
+
+
+def validate_prefix(env):
+    raw = env.get("WINEPREFIX", "")
+    if not raw.startswith("/"):
+        raise LaunchError("set WINEPREFIX to an absolute, dedicated prefix")
+    prefix = Path(raw)
+    if not (prefix / "system.reg").is_file():
+        raise LaunchError("prefix not provisioned")
+    return prefix
+
+
+def resolve_launch(bundle, argv, env):
+    prefix = validate_prefix(env)
+    payloads = discover_payloads(bundle)
+    opts = parse_argv(argv, env)
+    arch = select_arch(prefix, payloads, opts)
+    launch_env = prepare_environment(env, arch)
+    return payloads[arch], opts["forwarded"], launch_env
+
+
+def main():
+    try:
+        bundle = Path(__file__).resolve(strict=True).parent
+        payload, forwarded, launch_env = resolve_launch(bundle, sys.argv[1:], os.environ)
+        os.execve(str(payload), [str(payload), *forwarded], launch_env)
+    except LaunchError as exc:
+        print(f"ime-host: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except OSError as exc:
+        print(f"ime-host: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
