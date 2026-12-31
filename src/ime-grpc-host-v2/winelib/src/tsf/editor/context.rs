@@ -70,7 +70,14 @@ unsafe fn select(
         range: Slot::default(),
         style: ed.style.get(),
     };
-    let hr = ed.range(ed.selection.get(), ptr::addr_of_mut!((*out).range));
+    let slot = ptr::addr_of_mut!((*out).range);
+    #[cfg(winelib_target = "x86_64")]
+    if ed.owner == GOOGLE_JA && ed.native_edits {
+        let hr = selection::Selection::publish(ed, slot);
+        *n = u32::from(hr == 0);
+        return hr;
+    }
+    let hr = ed.range(ed.selection.get(), slot);
     if hr == 0 {
         *n = 1;
     }

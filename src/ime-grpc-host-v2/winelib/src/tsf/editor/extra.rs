@@ -7,7 +7,7 @@ mod property;
 use enumeration::Snapshot;
 pub(super) use property::Properties;
 
-const RANGE_ACP: u128 = 0x057a6296_029b_4154_b79a_0d461d4ea94c;
+pub(super) const RANGE_ACP: u128 = 0x057a6296_029b_4154_b79a_0d461d4ea94c;
 const COMPOSITION_VIEW: u128 = 0xd7540241_f9a1_4364_befc_dbcd2c4395b7;
 const ENUM_VIEWS: u128 = 0x5efd22ba_7838_46cb_88e2_cadb14124f8f;
 const ENUM_RANGES: u128 = 0xf99d3f40_8e32_11d2_bf46_00105a2799b5;
@@ -43,6 +43,8 @@ pub(super) fn tables() -> Tables {
 
 enum Payload {
     Plain,
+    #[cfg(winelib_target = "x86_64")]
+    Selection(std::sync::Weak<selection::Selection>),
     Property(u128),
     Enum(Snapshot),
 }
@@ -55,7 +57,29 @@ pub(super) struct Data {
     payload: Payload,
 }
 
+#[cfg(winelib_target = "x86_64")]
+impl Drop for Data {
+    fn drop(&mut self) {
+        if let Payload::Selection(link) = &self.payload {
+            selection::disconnect(link);
+        }
+    }
+}
+
 impl Data {
+    #[cfg(winelib_target = "x86_64")]
+    pub(super) fn set_selection(&mut self, link: std::sync::Weak<selection::Selection>) {
+        self.payload = Payload::Selection(link);
+    }
+
+    pub(super) fn selection(&self) -> Option<Obj> {
+        #[cfg(winelib_target = "x86_64")]
+        if let Payload::Selection(link) = &self.payload {
+            return Some(link.as_ptr().cast_mut().cast());
+        }
+        None
+    }
+
     pub(super) fn new(doc: *const Editor, id: u128) -> Self {
         // Fixed faces are created inside Rc::new_cyclic, before `doc` is live.
         // Only StartComposition constructs a COMPOSITION, after initialization.

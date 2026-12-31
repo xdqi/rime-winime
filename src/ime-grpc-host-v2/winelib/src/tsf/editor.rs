@@ -209,6 +209,18 @@ impl Editor {
         self.native.set(ptr::null_mut());
         self.end_active();
         self.clear();
+        #[cfg(winelib_target = "x86_64")]
+        if self.owner == GOOGLE_JA && self.native_edits {
+            // Dropping internal anchors disconnects the independent public
+            // handles without consuming any of the TIP's references.
+            let mut live = self.live.borrow_mut();
+            let before = live.len();
+            live.retain(|o| o.extra.selection().is_none());
+            let count = before - live.len();
+            if count != 0 {
+                eprintln!("TSF disconnected selection anchors at document close (count={count})");
+            }
+        }
     }
 
     pub(super) fn balanced(&self) -> bool {
@@ -300,7 +312,7 @@ impl Editor {
         self.live
             .borrow()
             .iter()
-            .find(|o| o.id == RANGE && o.address() == range)
+            .find(|o| o.id == RANGE && o.extra.selection().unwrap_or_else(|| o.address()) == range)
             .map(|o| o.span.get())
     }
 
@@ -496,4 +508,6 @@ mod context;
 mod extra;
 mod observer;
 mod range;
+#[cfg(winelib_target = "x86_64")]
+pub(super) mod selection;
 mod store;

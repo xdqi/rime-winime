@@ -220,7 +220,12 @@ unsafe fn change(
         return INVALID;
     }
     let _pin = Held::borrow(this);
-    let _anchor = Held::borrow(range);
+    // A selection may expose a different COM identity from its anchor.
+    // Pin the validated public range, not a cast of the caller's address.
+    let _anchor = match com::ITfRange::from_borrowed(range) {
+        Ok(range) => range,
+        Err(hr) => return hr,
+    };
     let value = match incoming() {
         Ok(v) => v,
         Err(hr) => return hr,
@@ -230,7 +235,10 @@ unsafe fn change(
     if ed.native.get().is_null() {
         return DISCONNECTED;
     }
-    ed.properties.write(key, object(range).span.get(), value)
+    let Some(span) = ed.span(range) else {
+        return DISCONNECTED;
+    };
+    ed.properties.write(key, span, value)
 }
 
 #[winelib::callback]
